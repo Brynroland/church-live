@@ -1,5 +1,20 @@
-# Brynetic Church Live
+<div align="center">
+<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
+</div>
 
-Live production and streaming software for church services.
+# Run and deploy your AI Studio app
 
-Windows Setup and Portable installers are published on the [Releases](https://github.com/Brynroland/church-live/releases) page.
+This contains everything you need to run your app locally.
+
+View your app in AI Studio: https://ai.studio/apps/caedfe70-a0a4-4ff9-bae7-5d02f85db06c
+
+## Run Locally
+
+**Prerequisites:**  Node.js
+
+
+1. Install dependencies:
+   `npm install`
+2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
+3. Run the app:
+   `npm run dev`
