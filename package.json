@@ -18,7 +18,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist dist-electron release server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test server/oauthHelpers.test.ts server/pgmOutputHelpers.test.ts src/utils/recordingQuality.test.ts src/utils/colorGrade.test.ts src/utils/recordingPreset.test.ts src/utils/videoFiles.test.ts"
+    "test": "tsx --test server/oauthHelpers.test.ts server/pgmOutputHelpers.test.ts server/recordingEncoder.test.ts server/mediaEngine.test.ts src/utils/recordingQuality.test.ts src/utils/colorGrade.test.ts src/utils/recordingPreset.test.ts src/utils/videoFiles.test.ts"
   },
   "build": {
     "appId": "com.brynetic.churchlive",

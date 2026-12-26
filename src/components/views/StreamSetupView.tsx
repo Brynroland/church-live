@@ -800,6 +800,10 @@ export function StreamSetupView({
                 <option value={4500}>4.5M</option>
                 <option value={6000}>6.0M</option>
                 <option value={8000}>8.0M</option>
+                <option value={12000}>12.0M</option>
+                <option value={16000}>16.0M</option>
+                <option value={20000}>20.0M</option>
+                <option value={25000}>25.0M</option>
               </select>
               <select
                 value={settings.recordBitrateKbps}
@@ -812,6 +816,8 @@ export function StreamSetupView({
                 <option value={6000}>R6M</option>
                 <option value={8000}>R8M</option>
                 <option value={12000}>R12M</option>
+                <option value={16000}>R16M</option>
+                <option value={25000}>R25M</option>
               </select>
             </div>
             <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
@@ -1553,7 +1559,7 @@ export function StreamSetupView({
                 <input
                   type="number"
                   min={2500}
-                  max={8000}
+                  max={25000}
                   step={250}
                   value={settings.videoBitrateKbps}
                   disabled={isBusy}
@@ -1660,6 +1666,8 @@ export function StreamSetupView({
                   <option value={6000}>6,000 kbps</option>
                   <option value={8000}>8,000 kbps</option>
                   <option value={12000}>12,000 kbps</option>
+                  <option value={16000}>16,000 kbps</option>
+                  <option value={25000}>25,000 kbps</option>
                 </select>
               </div>
             </div>

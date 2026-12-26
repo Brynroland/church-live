@@ -60,6 +60,7 @@ interface MonitorStageProps {
   splitActive?: boolean;
   splitPreviewActive?: boolean;
   onOpenSplitScreen?: () => void;
+  isFullHdCanvas?: boolean;
 }
 
 export function MonitorStage({
@@ -103,7 +104,12 @@ export function MonitorStage({
   splitActive,
   splitPreviewActive,
   onOpenSplitScreen,
+  isFullHdCanvas = true,
 }: MonitorStageProps) {
+  const pgmWidth = isFullHdCanvas ? 1920 : 1280;
+  const pgmHeight = isFullHdCanvas ? 1080 : 720;
+  const portraitWidth = isFullHdCanvas ? 1080 : 720;
+  const portraitHeight = isFullHdCanvas ? 1920 : 1280;
   const leftPct = Math.round(Math.min(100, audioLevelLeft * 100));
   const rightPct = Math.round(Math.min(100, audioLevelRight * 100));
 
@@ -128,8 +134,8 @@ export function MonitorStage({
           <div className="relative aspect-video w-full bg-[#050608] rounded-md overflow-hidden border border-emerald-600/80 flex-1">
             <canvas
               ref={previewCanvasRef}
-              width={1280}
-              height={720}
+              width={pgmWidth}
+              height={pgmHeight}
               className="w-full h-full block object-contain"
             />
             {monitorGuides}
@@ -174,8 +180,8 @@ export function MonitorStage({
           <div className="relative aspect-video w-full bg-[#050608] rounded-md overflow-hidden border border-red-600/90 flex-1">
             <canvas
               ref={programCanvasRef}
-              width={1280}
-              height={720}
+              width={pgmWidth}
+              height={pgmHeight}
               className="w-full h-full block object-contain"
             />
             {monitorGuides}
@@ -212,7 +218,7 @@ export function MonitorStage({
                 ? 'SAVING...'
                 : recordingStatus !== 'idle'
                 ? `${recordingStatus === 'paused' ? 'PAUSED' : 'REC'} ${formatTimecode(recordingSeconds)}`
-                : '1280×720'}
+                : `${pgmWidth}×${pgmHeight}`}
             </div>
           </div>
         </div>
@@ -222,8 +228,8 @@ export function MonitorStage({
           <div className="relative w-full min-h-[300px] lg:min-h-0 lg:flex-1 bg-[#050608] rounded-md overflow-hidden border border-blue-500/75 flex items-center justify-center">
             <canvas
               ref={portraitCanvasRef}
-              width={720}
-              height={1280}
+              width={portraitWidth}
+              height={portraitHeight}
               className="h-[320px] lg:h-full lg:w-auto lg:max-w-full lg:absolute lg:inset-0 lg:m-auto aspect-[9/16] block object-contain"
             />
           </div>

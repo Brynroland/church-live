@@ -100,6 +100,63 @@ export interface RecordingConfiguration {
   encodingWorkload: 'quality' | 'balanced' | 'low';
 }
 
+export interface RecordingErrorInfo {
+  code: string;
+  category: string;
+  message: string;
+  timestamp: string;
+  format: string;
+  encoder: string;
+  resolution: string;
+  fps: number;
+  outputPath: string;
+  technicalDetail: string;
+  recommendedAction: string;
+}
+
+export interface MediaVerificationInfo {
+  ok: boolean;
+  fileName: string;
+  formatName: string;
+  sizeBytes: number;
+  durationSeconds: number;
+  bitrateKbps: number;
+  playable: boolean;
+  video: {
+    present: boolean;
+    codec: string;
+    profile: string;
+    width: number;
+    height: number;
+    fps: number;
+    pixFmt: string;
+    colorSpace: string;
+    colorRange: string;
+  };
+  audio: {
+    present: boolean;
+    codec: string;
+    sampleRate: number;
+    channels: number;
+    bitrateKbps: number;
+  };
+  issues: string[];
+  checkedAt: string;
+}
+
+export interface RecordingLiveMetrics {
+  encodedFrames: number;
+  fps: number;
+  bitrateKbps: number;
+  droppedFrames: number;
+  dupFrames: number;
+  fileSizeBytes: number;
+  writeSpeedBps: number;
+  elapsedSeconds: number;
+  encodingLag: boolean;
+  encoderName?: string;
+}
+
 export type AudioChannelKind = 'mic' | 'line' | 'video' | 'webcam' | 'screen';
 
 export interface AudioChannelState {

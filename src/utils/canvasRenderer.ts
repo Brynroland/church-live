@@ -611,62 +611,62 @@ function drawLyricsOverlay(
 ) {
   if (!lyrics.visible || !lyrics.text.trim()) return;
 
+  const vw = 1280;
+  const vh = 720;
+  const uiScale = width / vw;
   ctx.save();
   if (lyrics.layout === 'fullscreen') {
     drawWorshipBackdrop(ctx, backdropSrc, width, height, nowMs, ambientMotion, cache, 0.96);
+    ctx.scale(uiScale, uiScale);
 
     const fontPx = Math.round((lyrics.fontSize / 100) * 58);
     ctx.font = `600 ${fontPx}px "Outfit", sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    const lines = wrapText(ctx, lyrics.text, width * 0.78);
+    const lines = wrapText(ctx, lyrics.text, vw * 0.78);
     const lineHeight = fontPx * 1.38;
     const blockH = lines.length * lineHeight;
-    const startY = (height - blockH) / 2 + lineHeight / 2;
-
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
-    ctx.shadowBlur = 18;
-    ctx.shadowOffsetY = 3;
-    ctx.fillStyle = '#F8FAFC';
+    const startY = (vh - blockH) / 2 + lineHeight / 2;
 
     lines.forEach((line, idx) => {
-      ctx.fillText(line, width / 2, startY + idx * lineHeight);
+      const y = startY + idx * lineHeight;
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.62)';
+      ctx.fillText(line, vw / 2, y + 3);
+      ctx.fillStyle = '#F8FAFC';
+      ctx.fillText(line, vw / 2, y);
     });
 
-    ctx.shadowBlur = 0;
-    ctx.shadowOffsetY = 0;
     ctx.font = '500 18px "DM Sans", sans-serif';
     ctx.fillStyle = 'rgba(241, 245, 249, 0.65)';
     const footerLabel = [lyrics.songTitle, lyrics.section].filter(Boolean).join(' · ');
     if (footerLabel) {
-      ctx.fillText(footerLabel, width / 2, height - 46);
+      ctx.fillText(footerLabel, vw / 2, vh - 46);
     }
   } else {
-    const grad = ctx.createLinearGradient(0, height * 0.56, 0, height);
+    ctx.scale(uiScale, uiScale);
+    const grad = ctx.createLinearGradient(0, vh * 0.56, 0, vh);
     grad.addColorStop(0, 'rgba(9, 11, 15, 0)');
     grad.addColorStop(0.45, 'rgba(9, 11, 15, 0.74)');
     grad.addColorStop(1, 'rgba(9, 11, 15, 0.92)');
     ctx.fillStyle = grad;
-    ctx.fillRect(0, height * 0.56, width, height * 0.44);
+    ctx.fillRect(0, vh * 0.56, vw, vh * 0.44);
 
     const fontPx = Math.round((lyrics.fontSize / 100) * 38);
     ctx.font = `600 ${fontPx}px "Outfit", sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'bottom';
 
-    const lines = wrapText(ctx, lyrics.text, width * 0.82).slice(0, 4);
+    const lines = wrapText(ctx, lyrics.text, vw * 0.82).slice(0, 4);
     const lineHeight = fontPx * 1.28;
     const bottomMargin = 42;
 
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.75)';
-    ctx.shadowBlur = 12;
-    ctx.shadowOffsetY = 2;
-    ctx.fillStyle = '#FFFFFF';
-
     lines.forEach((line, i) => {
-      const y = height - bottomMargin - (lines.length - 1 - i) * lineHeight;
-      ctx.fillText(line, width / 2, y);
+      const y = vh - bottomMargin - (lines.length - 1 - i) * lineHeight;
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
+      ctx.fillText(line, vw / 2, y + 2);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillText(line, vw / 2, y);
     });
   }
   ctx.restore();
@@ -687,11 +687,15 @@ function drawBibleOverlay(
   const verseText = bible.text.trim();
   const referenceLabel = [bible.reference, bible.translation].filter(Boolean).join(' · ');
 
+  const vw = 1280;
+  const vh = 720;
+  const uiScale = width / vw;
   ctx.save();
   if (bible.layout === 'fullscreen') {
     drawWorshipBackdrop(ctx, backdropSrc, width, height, nowMs, ambientMotion, cache, 0.96);
+    ctx.scale(uiScale, uiScale);
 
-    const maxW = width * 0.78;
+    const maxW = vw * 0.78;
     const textLen = verseText.length;
     const fontPx = textLen > 240 ? 34 : textLen > 140 ? 40 : 48;
 
@@ -702,61 +706,58 @@ function drawBibleOverlay(
     const lines = wrapText(ctx, `“${verseText}”`, maxW);
     const lineHeight = fontPx * 1.38;
     const blockH = lines.length * lineHeight;
-    const startY = (height - blockH) / 2 + lineHeight / 2 - 12;
-
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
-    ctx.shadowBlur = 18;
-    ctx.shadowOffsetY = 3;
-    ctx.fillStyle = '#F8FAFC';
+    const startY = (vh - blockH) / 2 + lineHeight / 2 - 12;
 
     lines.forEach((line, idx) => {
-      ctx.fillText(line, width / 2, startY + idx * lineHeight);
+      const y = startY + idx * lineHeight;
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.62)';
+      ctx.fillText(line, vw / 2, y + 3);
+      ctx.fillStyle = '#F8FAFC';
+      ctx.fillText(line, vw / 2, y);
     });
 
-    ctx.shadowBlur = 0;
-    ctx.shadowOffsetY = 0;
     if (referenceLabel) {
       ctx.font = '500 18px "DM Sans", sans-serif';
       ctx.fillStyle = 'rgba(241, 245, 249, 0.7)';
-      ctx.fillText(referenceLabel, width / 2, height - 46);
+      ctx.fillText(referenceLabel, vw / 2, vh - 46);
     }
   } else {
+    ctx.scale(uiScale, uiScale);
     const textLen = verseText.length;
     const fontPx = textLen > 240 ? 25 : textLen > 160 ? 28 : 34;
     ctx.font = `600 ${fontPx}px "Outfit", sans-serif`;
-    const lines = wrapText(ctx, verseText, width * 0.82).slice(0, 5);
+    const lines = wrapText(ctx, verseText, vw * 0.82).slice(0, 5);
     const lineHeight = fontPx * 1.28;
     const bottomMargin = referenceLabel ? 56 : 42;
     const blockH = lines.length * lineHeight;
-    const topTextY = height - bottomMargin - blockH;
+    const topTextY = vh - bottomMargin - blockH;
 
     // Soft bottom fade gradient matching the lyrics overlay style
-    const fadeTop = Math.max(height * 0.38, Math.min(height * 0.56, topTextY - 96));
-    const grad = ctx.createLinearGradient(0, fadeTop, 0, height);
+    const fadeTop = Math.max(vh * 0.38, Math.min(vh * 0.56, topTextY - 96));
+    const grad = ctx.createLinearGradient(0, fadeTop, 0, vh);
     grad.addColorStop(0, 'rgba(9, 11, 15, 0)');
     grad.addColorStop(0.45, 'rgba(9, 11, 15, 0.74)');
     grad.addColorStop(1, 'rgba(9, 11, 15, 0.92)');
     ctx.fillStyle = grad;
-    ctx.fillRect(0, fadeTop, width, height - fadeTop);
+    ctx.fillRect(0, fadeTop, vw, vh - fadeTop);
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'bottom';
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.75)';
-    ctx.shadowBlur = 12;
-    ctx.shadowOffsetY = 2;
-    ctx.fillStyle = '#FFFFFF';
 
     lines.forEach((line, i) => {
-      const y = height - bottomMargin - (lines.length - 1 - i) * lineHeight;
-      ctx.fillText(line, width / 2, y);
+      const y = vh - bottomMargin - (lines.length - 1 - i) * lineHeight;
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
+      ctx.fillText(line, vw / 2, y + 2);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillText(line, vw / 2, y);
     });
 
     if (referenceLabel) {
-      ctx.shadowBlur = 8;
-      ctx.shadowOffsetY = 1;
       ctx.font = '500 17px "DM Sans", sans-serif';
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
+      ctx.fillText(referenceLabel, vw / 2, vh - 22.5);
       ctx.fillStyle = 'rgba(241, 245, 249, 0.75)';
-      ctx.fillText(referenceLabel, width / 2, height - 24);
+      ctx.fillText(referenceLabel, vw / 2, vh - 24);
     }
   }
   ctx.restore();
@@ -774,7 +775,11 @@ function drawLowerThird(
   const eased = 1 - Math.pow(1 - Math.min(1, Math.max(0, anim)), 3);
   const slideY = (1 - eased) * 28;
 
+  const vw = 1280;
+  const vh = 720;
+  const uiScale = width / vw;
   ctx.save();
+  ctx.scale(uiScale, uiScale);
   ctx.globalAlpha = eased;
   ctx.translate(0, slideY);
 
@@ -783,10 +788,10 @@ function drawLowerThird(
   ctx.font = '400 19px "DM Sans", sans-serif';
   const subW = ctx.measureText(lt.subtitle).width;
 
-  const contentW = Math.min(width - 140, Math.max(320, Math.max(titleW, subW) + 56));
+  const contentW = Math.min(vw - 140, Math.max(320, Math.max(titleW, subW) + 56));
   const boxH = lt.subtitle.trim() ? 90 : 62;
-  const x = lt.position === 'bottom-center' ? (width - contentW) / 2 : 68;
-  const y = height - boxH - 54;
+  const x = lt.position === 'bottom-center' ? (vw - contentW) / 2 : 68;
+  const y = vh - boxH - 54;
 
   const isAccent = lt.style === 'amber' || lt.style === 'blue';
 
@@ -847,9 +852,13 @@ function drawCountdown(
   if (!countdown.visible) return;
   const formatted = formatCountdown(countdown.remainingSeconds);
 
+  const vw = 1280;
+  const vh = 720;
+  const uiScale = width / vw;
   ctx.save();
   if (countdown.layout === 'fullscreen') {
     drawWorshipBackdrop(ctx, backdropSrc, width, height, nowMs, ambientMotion, cache, 0.97);
+    ctx.scale(uiScale, uiScale);
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -857,25 +866,25 @@ function drawCountdown(
     if (countdown.title.trim()) {
       ctx.font = '600 26px "Outfit", sans-serif';
       ctx.fillStyle = '#60A5FA';
-      ctx.fillText(countdown.title, width / 2, height * 0.34);
+      ctx.fillText(countdown.title, vw / 2, vh * 0.34);
     }
 
     ctx.font = '600 148px "JetBrains Mono", monospace';
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+    ctx.fillText(formatted, vw / 2, vh * 0.51 + 4);
     ctx.fillStyle = '#F8FAFC';
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
-    ctx.shadowBlur = 24;
-    ctx.fillText(formatted, width / 2, height * 0.51);
-    ctx.shadowBlur = 0;
+    ctx.fillText(formatted, vw / 2, vh * 0.51);
 
     if (countdown.subtitle.trim()) {
       ctx.font = '400 24px "DM Sans", sans-serif';
       ctx.fillStyle = 'rgba(241, 245, 249, 0.78)';
-      ctx.fillText(countdown.subtitle, width / 2, height * 0.67);
+      ctx.fillText(countdown.subtitle, vw / 2, vh * 0.67);
     }
   } else {
+    ctx.scale(uiScale, uiScale);
     const boxW = 248;
     const boxH = 88;
-    const x = width - boxW - 44;
+    const x = vw - boxW - 44;
     const y = 38;
 
     roundRectPath(ctx, x, y, boxW, boxH, 8);
@@ -935,15 +944,11 @@ function drawSplitScreenComposite(
 
     ctx.save();
     if (rect.inset) {
-      // News-style Picture-in-Picture soft drop shadow
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
-      ctx.shadowBlur = 18;
-      ctx.shadowOffsetY = 6;
+      // Lightweight 1-pass drop shadow (avoids expensive Gaussian shadowBlur per frame)
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+      ctx.fillRect(rect.x + 6, rect.y + 8, rect.w, rect.h);
       ctx.fillStyle = '#050608';
       ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
-      ctx.shadowColor = 'transparent';
-      ctx.shadowBlur = 0;
-      ctx.shadowOffsetY = 0;
     }
 
     ctx.beginPath();
@@ -1177,6 +1182,8 @@ export function renderBroadcastScene(params: RenderSceneParams): void {
     overlaysOnly = false,
   } = params;
 
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   ctx.clearRect(0, 0, width, height);
 
   if (!overlaysOnly) {

@@ -111,10 +111,10 @@ export async function scanHardwareAndOptimize(): Promise<HardwareScanResult> {
     tier = 'Pro FHD';
     resolution = '1920x1080';
     fps = 60;
-    videoBitrateKbps = Math.min(8000, networkCapKbps);
+    videoBitrateKbps = Math.min(12000, networkCapKbps);
     audioBitrateKbps = 192;
     recordResolution = '1920x1080';
-    recordBitrateKbps = 12000;
+    recordBitrateKbps = 16000;
     summary = 'Strong GPU/CPU headroom detected. 1080p 60fps streaming and high-bitrate recording recommended.';
   } else if (score >= 6) {
     tier = 'Studio HD';
@@ -147,7 +147,7 @@ export async function scanHardwareAndOptimize(): Promise<HardwareScanResult> {
 
   // Round bitrate to clean preset steps
   const snapBitrate = (val: number) => {
-    const steps = [2500, 3000, 4000, 4500, 6000, 8000];
+    const steps = [2500, 3000, 4000, 4500, 6000, 8000, 12000, 16000, 20000, 25000];
     return steps.reduce((best, cur) => (Math.abs(cur - val) < Math.abs(best - val) ? cur : best), steps[0]);
   };
 

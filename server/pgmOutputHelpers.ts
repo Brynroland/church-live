@@ -49,8 +49,8 @@ export function validatePgmOutputConfig(input: unknown): PgmOutputValidation {
     return { ok: false, error: 'Output resolution must be 1280×720 or 1920×1080.' };
   }
   const videoBitrateKbps = Number(config['videoBitrateKbps']);
-  if (!Number.isInteger(videoBitrateKbps) || videoBitrateKbps < 2500 || videoBitrateKbps > 8000) {
-    return { ok: false, error: 'Video bitrate must be between 2,500 and 8,000 Kbps.' };
+  if (!Number.isInteger(videoBitrateKbps) || videoBitrateKbps < 2500 || videoBitrateKbps > 25000) {
+    return { ok: false, error: 'Video bitrate must be between 2,500 and 25,000 Kbps.' };
   }
   const audioBitrateKbps = Number(config['audioBitrateKbps']);
   if (!Number.isInteger(audioBitrateKbps) || audioBitrateKbps < 128 || audioBitrateKbps > 320) {

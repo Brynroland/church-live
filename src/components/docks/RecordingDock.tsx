@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
+  Activity,
+  AlertTriangle,
   Archive,
   Download,
   FolderOpen,
@@ -12,7 +14,9 @@ import {
 } from 'lucide-react';
 import {
   RecordingDestination,
+  RecordingErrorInfo,
   RecordingFormat,
+  RecordingLiveMetrics,
   RecordingMode,
   RecordingResolution,
   RecordingConfiguration,
@@ -56,6 +60,9 @@ interface RecordingDockProps {
   landscapeBytes: number;
   portraitBytes: number;
   recordingError: string | null;
+  lastErrorInfo?: RecordingErrorInfo | null;
+  encoderNotice?: string | null;
+  liveMetrics?: RecordingLiveMetrics | null;
   lastSavedMessage: string | null;
   onStartRecording: () => void;
   onPauseRecording: () => void;
@@ -102,6 +109,9 @@ export function RecordingDock({
   landscapeBytes,
   portraitBytes,
   recordingError,
+  lastErrorInfo,
+  encoderNotice,
+  liveMetrics,
   lastSavedMessage,
   onStartRecording,
   onPauseRecording,
@@ -117,6 +127,13 @@ export function RecordingDock({
     rootDir: 'recordings/',
     subfolders: [],
   });
+  const [sysDiag, setSysDiag] = useState<{
+    cpuCores: number;
+    memory: { totalBytes: number; freeBytes: number; processRssBytes: number };
+    storage: { availableBytes: number; totalBytes: number; lowSpaceWarning: boolean };
+    recommendedProfile: 'low-performance' | 'balanced' | 'high-quality';
+    recommendedReason: string;
+  } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -128,6 +145,14 @@ export function RecordingDock({
             rootDir: data.rootDir,
             subfolders: Array.isArray(data.subfolders) ? data.subfolders : [],
           });
+        }
+      })
+      .catch(() => {});
+    fetch('/api/media/diagnostics', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (active && data && typeof data.cpuCores === 'number') {
+          setSysDiag(data);
         }
       })
       .catch(() => {});
@@ -377,7 +402,7 @@ export function RecordingDock({
             ))}
           </select>
           <p className="text-[9.5px] leading-snug text-slate-500">
-            1080p is scaled from the 720p program canvas.
+            1080p renders natively at 1920×1080. Use 720p on low-spec PCs to save CPU/GPU.
           </p>
         </div>
 
@@ -470,6 +495,9 @@ export function RecordingDock({
             <div className="text-[10px] font-mono text-slate-500 truncate" title={`${serverInfo.rootDir}/${serverSubfolder}`}>
               Path: recordings/{serverSubfolder ? `${serverSubfolder}/` : ''}
             </div>
+            <p className="text-[9.5px] leading-snug text-emerald-400/90">
+              Direct-to-disk streaming active — constant low RAM with OBS-grade FFmpeg encoding.
+            </p>
           </div>
         )}
 
@@ -485,13 +513,51 @@ export function RecordingDock({
           </div>
         )}
 
-        {(folderError || recordingError) && (
+        {sysDiag && (
+          <div className="rounded border border-white/[0.06] bg-[#131720] px-2 py-1.5 text-[9.5px] font-mono text-slate-300 space-y-0.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1 text-slate-400">
+                <Activity className="w-3 h-3 text-emerald-400 shrink-0" />
+                <span>
+                  {sysDiag.cpuCores}c · {formatBytes(sysDiag.memory.freeBytes)} free RAM
+                </span>
+              </span>
+              <span className={sysDiag.storage.lowSpaceWarning ? 'text-amber-400' : 'text-slate-400'}>
+                {sysDiag.storage.availableBytes > 0
+                  ? `${formatBytes(sysDiag.storage.availableBytes)} free`
+                  : 'Disk N/A'}
+              </span>
+            </div>
+            <div className="text-[9px] text-slate-400 truncate" title={sysDiag.recommendedReason}>
+              Profile: <span className="uppercase text-slate-200">{sysDiag.recommendedProfile}</span> — {sysDiag.recommendedReason}
+            </div>
+          </div>
+        )}
+
+        {encoderNotice && (
           <p
-            className="text-[10.5px] text-amber-400 truncate"
-            title={recordingError || folderError || ''}
+            className="text-[10px] text-amber-300 flex items-start gap-1 leading-snug"
+            title={encoderNotice}
           >
-            {recordingError || folderError}
+            <AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" />
+            <span>{encoderNotice}</span>
           </p>
+        )}
+
+        {(folderError || recordingError || lastErrorInfo) && (
+          <div
+            className="text-[10px] text-amber-400 leading-snug space-y-0.5"
+            title={lastErrorInfo?.technicalDetail || recordingError || folderError || ''}
+          >
+            <p className="truncate font-medium">
+              {lastErrorInfo ? `${lastErrorInfo.code}: ${lastErrorInfo.message}` : (recordingError || folderError)}
+            </p>
+            {lastErrorInfo?.recommendedAction && (
+              <p className="text-[9.5px] text-slate-400 truncate">
+                {lastErrorInfo.recommendedAction}
+              </p>
+            )}
+          </div>
         )}
       </div>
 
@@ -548,6 +614,23 @@ export function RecordingDock({
             </>
           )}
         </div>
+
+        {recordingStatus === 'recording' && liveMetrics && (
+          <div className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-[10px] font-mono tabular-nums bg-[#0B0E14] border border-white/[0.06] rounded px-2 py-1">
+            <span className={liveMetrics.encodingLag ? 'text-amber-400' : 'text-slate-300'}>
+              {liveMetrics.fps.toFixed(1)} FPS{liveMetrics.encodingLag ? ' · LAG' : ''}
+            </span>
+            <span className="text-right text-slate-300">
+              {Math.round(liveMetrics.bitrateKbps)} kbps
+            </span>
+            <span className="text-slate-400">
+              Drop {liveMetrics.droppedFrames} · Dup {liveMetrics.dupFrames}
+            </span>
+            <span className="text-right text-slate-400">
+              {liveMetrics.writeSpeedBps > 0 ? `${formatBytes(liveMetrics.writeSpeedBps)}/s` : 'Disk I/O'}
+            </span>
+          </div>
+        )}
 
         {isSaving ? (
           <div className="text-[10.5px] text-blue-300 inline-flex items-center gap-1.5 truncate">

@@ -130,7 +130,7 @@ export function PlayoutOutputView({ mode }: { mode: PlayoutOutputMode }) {
     };
 
     void fetchFrame();
-    const timer = window.setInterval(() => void fetchFrame(), 100);
+    const timer = window.setInterval(() => void fetchFrame(), 33);
     return () => {
       active = false;
       window.clearInterval(timer);
@@ -157,10 +157,16 @@ export function PlayoutOutputView({ mode }: { mode: PlayoutOutputMode }) {
       const canvas = canvasRef.current;
       const s = stateRef.current;
       if (canvas && outputFrameRef.current) {
+        const bitmap = outputFrameRef.current;
+        if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
+          canvas.width = bitmap.width;
+          canvas.height = bitmap.height;
+        }
         const ctx = canvas.getContext('2d', { alpha: mode === 'overlays' });
         if (ctx) {
+          ctx.imageSmoothingEnabled = false;
           ctx.clearRect(0, 0, canvas.width, canvas.height);
-          ctx.drawImage(outputFrameRef.current, 0, 0, canvas.width, canvas.height);
+          ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
         }
       } else if (canvas && s) {
         const ctx = canvas.getContext('2d', { alpha: mode === 'overlays' });
@@ -230,8 +236,8 @@ export function PlayoutOutputView({ mode }: { mode: PlayoutOutputMode }) {
     >
       <canvas
         ref={canvasRef}
-        width={1280}
-        height={720}
+        width={1920}
+        height={1080}
         className="w-full h-full object-contain"
       />
       {!hasSignal && mode !== 'overlays' && (

@@ -36,12 +36,38 @@ import type { TikTokSessionEntry } from './server/oauthHelpers.ts';
 import { createBibleRouter } from './server/bibleRoutes.ts';
 import { validatePgmOutputConfig } from './server/pgmOutputHelpers.ts';
 import type { PgmOutputId } from './server/pgmOutputHelpers.ts';
+import {
+  buildObsRecordingFfmpegArgs,
+  buildObsRemuxArgs,
+  resolveRecordingDimensions,
+  selectRecordingEncoder,
+  shouldStreamCopyRecording,
+} from './server/recordingEncoder.ts';
+import {
+  buildLosslessRemuxArgs,
+  buildNonCollidingOutputPath,
+  buildSafeRecoveryArgs,
+  classifyFfmpegError,
+  createStructuredRecordingError,
+  getSystemDiagnostics,
+  probeMediaFile,
+  runFfmpegJob,
+  type RemuxTargetFormat,
+} from './server/mediaEngine.ts';
+import type {
+  ObsLatency,
+  ObsPresetMode,
+  ObsProfile,
+  ObsRateControl,
+  ObsTargetUsage,
+} from './server/recordingEncoder.ts';
 
 const PORT = Number(process.env['PORT'] || 3000);
 const HOST = process.env['HOST'] || '0.0.0.0';
 const isDesktopMode = process.env['DESKTOP_MODE'] === '1';
 const isProduction = process.env['NODE_ENV'] === 'production' || isDesktopMode;
 const FFMPEG_BIN = process.env['FFMPEG_PATH'] || 'ffmpeg';
+const FFPROBE_BIN = process.env['FFPROBE_PATH'] || 'ffprobe';
 
 type StreamState = 'idle' | 'connecting' | 'live' | 'stopping' | 'error';
 type StreamPlatform = 'youtube' | 'tiktok';
@@ -186,7 +212,7 @@ let ffmpegEncoders: FfmpegEncoders = {
 const activeSessions = new Map<WebSocket, RelaySession>();
 const activePgmOutputs = new Map<PgmOutputId, PgmOutputSession>();
 const pgmOutputsBySocket = new Map<WebSocket, PgmOutputSession>();
-const playoutOutputFrames = new Map<string, Buffer>();
+const playoutOutputFrames = new Map<string, { buffer: Buffer; contentType: string }>();
 const playoutOutputReaders = new Map<string, number>();
 const PLAYOUT_OUTPUT_MODES = new Set(['projector', 'overlays', 'clean']);
 
@@ -434,10 +460,14 @@ function buildFfmpegArgs(options: {
     '-analyzeduration', '1000000',
     '-fflags', '+genpts',
     '-i', 'pipe:0',
-    '-vf', `scale=${width}:${height}:force_original_aspect_ratio=decrease,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2`,
+    '-vf', `scale=${width}:${height}:force_original_aspect_ratio=decrease:flags=bicubic,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2`,
     '-c:v', encoder.name,
     '-pix_fmt', 'yuv420p',
     '-profile:v', 'high',
+    '-color_primaries', 'bt709',
+    '-color_trc', 'bt709',
+    '-colorspace', 'bt709',
+    '-color_range', 'tv',
     '-b:v', `${videoBitrateKbps}k`,
     '-minrate', `${videoBitrateKbps}k`,
     '-maxrate', `${videoBitrateKbps}k`,
@@ -811,28 +841,34 @@ async function main() {
       res.status(204).end();
       return;
     }
-    res.type('image/webp').send(frame);
+    res.type(frame.contentType).send(frame.buffer);
   });
 
-  app.post('/api/output/frame/:mode', express.raw({ type: 'image/webp', limit: '2mb' }), (req, res) => {
-    if (!isAllowedOrigin(req)) {
-      res.status(403).json({ error: 'Forbidden origin' });
-      return;
-    }
+  app.post(
+    '/api/output/frame/:mode',
+    express.raw({ type: ['image/png', 'image/webp'], limit: '24mb' }),
+    (req, res) => {
+      if (!isAllowedOrigin(req)) {
+        res.status(403).json({ error: 'Forbidden origin' });
+        return;
+      }
 
-    const mode = req.params['mode'];
-    if (!PLAYOUT_OUTPUT_MODES.has(mode)) {
-      res.status(404).end();
-      return;
-    }
-    if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
-      res.status(400).json({ error: 'A WebP playout frame is required.' });
-      return;
-    }
+      const mode = req.params['mode'];
+      if (!PLAYOUT_OUTPUT_MODES.has(mode)) {
+        res.status(404).end();
+        return;
+      }
+      if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+        res.status(400).json({ error: 'A PNG or WebP playout frame is required.' });
+        return;
+      }
 
-    playoutOutputFrames.set(mode, req.body);
-    res.status(204).end();
-  });
+      const reqType = String(req.headers['content-type'] || '').toLowerCase();
+      const contentType = reqType.includes('image/webp') ? 'image/webp' : 'image/png';
+      playoutOutputFrames.set(mode, { buffer: req.body, contentType });
+      res.status(204).end();
+    }
+  );
 
   // --- Multi-Version Bible API Routes (MSG, KJV, NKJV, Luganda, ASV, AMP, NIV, ESV, NLT, CSB, NASB, WEB) ---
   app.use('/api/bible', createBibleRouter());
@@ -1688,89 +1724,67 @@ async function main() {
           return;
         }
 
+        const remuxOnly = req.query['remuxOnly'] === '1' || req.query['remuxOnly'] === 'true';
+        const canStreamCopy = shouldStreamCopyRecording({
+          targetFormat,
+          sourceContentType,
+          remuxOnly,
+        });
+
         let args: string[];
-        const canStreamCopy =
-          targetFormat === 'mkv'
-          || (targetFormat === 'mp4'
-            && (sourceContentType.includes('mp4') || sourceContentType.includes('avc')));
-
         if (canStreamCopy) {
-          args = [
-            '-y', '-hide_banner', '-loglevel', 'error',
-            '-fflags', '+genpts',
-            '-i', inPath,
-            '-map', '0:v:0',
-            '-map', `0:a:${audioTrack - 1}?`,
-            '-c', 'copy',
-            outPath,
-          ];
-        } else if (targetFormat === 'webm') {
-          args = [
-            '-y', '-hide_banner', '-loglevel', 'error',
-            '-fflags', '+genpts',
-            '-i', inPath,
-            '-map', '0:v:0', '-map', '0:a?',
-            '-c:v', 'libvpx-vp9', '-crf', '30', '-b:v', '0', '-deadline', 'good', '-cpu-used', '2',
-            '-c:a', 'libopus', '-b:a', '192k',
-            outPath,
-          ];
+          args = buildObsRemuxArgs(inPath, outPath, targetFormat, audioTrack);
         } else {
-          let encoderName = 'libx264';
-          if (encoder === 'qsv' && ffmpegEncoders.qsv) encoderName = 'h264_qsv';
-          else if (encoder === 'nvenc' && ffmpegEncoders.nvenc) encoderName = 'h264_nvenc';
-          else if (encoder === 'amf' && ffmpegEncoders.amf) encoderName = 'h264_amf';
+          const encoderName = selectRecordingEncoder(encoder, ffmpegEncoders);
+          const { width, height } = resolveRecordingDimensions(recordingResolution);
+          const safePreset: ObsPresetMode =
+            preset === 'obs-reference' || preset === 'automatic-performance'
+              ? preset
+              : 'intelligent-quality';
+          const safeRateControl: ObsRateControl =
+            rateControl === 'icq' || rateControl === 'cqp' || rateControl === 'crf'
+              ? rateControl
+              : 'cbr';
+          const safeTargetUsage: ObsTargetUsage =
+            targetUsage === 'tu1' ||
+            targetUsage === 'tu2' ||
+            targetUsage === 'tu3' ||
+            targetUsage === 'tu4' ||
+            targetUsage === 'tu5' ||
+            targetUsage === 'tu6' ||
+            targetUsage === 'tu7'
+              ? targetUsage
+              : 'tu4';
+          const safeProfile: ObsProfile =
+            profile === 'baseline' || profile === 'main' ? profile : 'high';
+          const safeLatency: ObsLatency = latency === 'low' ? 'low' : 'normal';
+          const rawMaxBitrate = Number(req.query['maxBitrate']);
+          const maxBitrateKbps =
+            Number.isFinite(rawMaxBitrate) && rawMaxBitrate >= 250
+              ? Math.min(100_000, Math.round(rawMaxBitrate))
+              : undefined;
 
-          const targetDimensions =
-            recordingResolution === '1920x1080' ? '1920:1080'
-            : recordingResolution === '854x480' ? '854:480'
-            : recordingResolution === '640x360' ? '640:360'
-            : '1280:720';
-          args = [
-            '-y', '-hide_banner', '-loglevel', 'error',
-            '-fflags', '+genpts',
-            '-i', inPath,
-            '-map', '0:v:0', '-map', `0:a:${audioTrack - 1}?`,
-            '-vf', `scale=${targetDimensions}:force_original_aspect_ratio=decrease,pad=${targetDimensions}:(ow-iw)/2:(oh-ih)/2`,
-            '-r', String(recordingFps),
-            '-c:v', encoderName,
-            '-pix_fmt', 'yuv420p',
-            '-profile:v', profile,
-            '-g', String(recordingFps * keyframeSeconds),
-            '-keyint_min', String(recordingFps * keyframeSeconds),
-            '-sc_threshold', '0',
-            '-bf', String(bFrames),
-            '-c:a', 'aac', '-ar', '48000', '-ac', '2', '-b:a', `${audioBitrateKbps}k`,
-          ];
-
-          if (rateControl === 'cbr') {
-            args.push('-b:v', `${bitrateKbps}k`, '-minrate', `${bitrateKbps}k`, '-maxrate', `${bitrateKbps}k`, '-bufsize', `${bitrateKbps * 2}k`);
-          } else if (rateControl === 'icq' && encoderName === 'h264_qsv') {
-            args.push('-rc', 'icq', '-global_quality', String(qualityLevel));
-          } else if (rateControl === 'cqp') {
-            args.push('-rc', 'cqp', '-qp', String(qualityLevel));
-          } else if (rateControl === 'crf') {
-            args.push('-crf', String(qualityLevel), '-b:v', '0');
-          }
-
-          if (encoderName === 'h264_qsv') {
-            const qsvPreset = targetUsage === 'tu1' ? 'slow'
-              : targetUsage === 'tu2' ? 'slower'
-              : targetUsage === 'tu3' ? 'medium'
-              : targetUsage === 'tu4' ? 'medium'
-              : targetUsage === 'tu5' ? 'fast'
-              : targetUsage === 'tu6' ? 'faster'
-              : 'veryfast';
-            args.push('-preset', qsvPreset, '-look_ahead', latency === 'low' ? '0' : '1');
-          } else if (encoderName === 'h264_nvenc') {
-            args.push('-preset', preset === 'obs-reference' ? 'p4' : 'p6', '-tune', latency === 'low' ? 'ull' : 'hq');
-          } else if (encoderName === 'h264_amf') {
-            args.push('-quality', preset === 'automatic-performance' ? 'speed' : 'quality');
-          } else {
-            args.push('-preset', preset === 'automatic-performance' ? 'veryfast' : preset === 'intelligent-quality' ? 'slow' : 'faster');
-          }
-
-          if (targetFormat === 'mp4') args.push('-movflags', '+faststart');
-          args.push(outPath);
+          args = buildObsRecordingFfmpegArgs({
+            inputPath: inPath,
+            outputPath: outPath,
+            format: targetFormat,
+            presetMode: safePreset,
+            encoderName,
+            rateControl: safeRateControl,
+            bitrateKbps,
+            qualityLevel,
+            targetUsage: safeTargetUsage,
+            profile: safeProfile,
+            keyframeSeconds,
+            latency: safeLatency,
+            bFrames,
+            audioTrack,
+            audioBitrateKbps,
+            width,
+            height,
+            fps: recordingFps,
+            maxBitrateKbps,
+          });
         }
 
         let result = await runFfmpeg(args);
@@ -1931,7 +1945,7 @@ async function main() {
           const rel = relPrefix ? `${relPrefix}/${item.name}` : item.name;
           if (item.isDirectory()) {
             if (relPrefix.split('/').length < 4) await walk(full, rel);
-          } else if (/\.(mp4|mkv|webm)$/i.test(item.name)) {
+          } else if (/\.(mp4|mkv|mov|webm)$/i.test(item.name)) {
             const st = await fs.promises.stat(full);
             results.push({
               fileName: item.name,
@@ -1951,6 +1965,265 @@ async function main() {
     }
   });
 
+  const resolveSandboxedRecordingPath = (rawRel: unknown): string | null => {
+    if (typeof rawRel !== 'string' || !rawRel.trim()) return null;
+    const cleaned = rawRel.replace(/\\/g, '/').replace(/^recordings\//i, '').replace(/^\/+/, '');
+    if (!cleaned || cleaned.includes('..')) return null;
+    return ensureInsideRoot(path.resolve(SERVER_RECORDINGS_ROOT, cleaned));
+  };
+
+  app.get('/api/media/diagnostics', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const sys = getSystemDiagnostics(SERVER_RECORDINGS_ROOT);
+    res.json({
+      ...sys,
+      ffmpegAvailable,
+      ffmpegVersion: ffmpegVersion ? ffmpegVersion.slice(0, 64) : '',
+      encoders: ffmpegEncoders,
+      activeRecordingsCount: activeRecordings.size,
+    });
+  });
+
+  app.get('/api/recordings/incomplete', async (_req, res) => {
+    try {
+      await fs.promises.mkdir(SERVER_RECORDINGS_ROOT, { recursive: true });
+      const found: Array<{
+        fileName: string;
+        relativePath: string;
+        sizeBytes: number;
+        modifiedAt: string;
+        reason: string;
+      }> = [];
+      const walk = async (dir: string, relPrefix: string) => {
+        const items = await fs.promises.readdir(dir, { withFileTypes: true });
+        for (const item of items) {
+          if (item.name.startsWith('.')) continue;
+          const full = path.join(dir, item.name);
+          const rel = relPrefix ? `${relPrefix}/${item.name}` : item.name;
+          if (item.isDirectory()) {
+            if (relPrefix.split('/').length < 4) await walk(full, rel);
+          } else if (/\.(part|tmp|mp4|mkv|mov|webm)$/i.test(item.name)) {
+            const st = await fs.promises.stat(full);
+            if (st.size === 0 || /\.(part|tmp)$/i.test(item.name)) {
+              found.push({
+                fileName: item.name,
+                relativePath: `recordings/${rel}`,
+                sizeBytes: st.size,
+                modifiedAt: st.mtime.toISOString(),
+                reason: st.size === 0 ? 'Empty file (0 bytes)' : 'Temporary incomplete recording',
+              });
+            }
+          }
+        }
+      };
+      await walk(SERVER_RECORDINGS_ROOT, '');
+      res.json({ incomplete: found });
+    } catch {
+      res.json({ incomplete: [] });
+    }
+  });
+
+  app.get('/api/recordings/stream', async (req, res) => {
+    const target = resolveSandboxedRecordingPath(req.query['path']);
+    if (!target) {
+      res.status(400).json({ error: 'Invalid recording path.' });
+      return;
+    }
+    let stat: fs.Stats;
+    try {
+      stat = await fs.promises.stat(target);
+      if (!stat.isFile()) {
+        res.status(404).end();
+        return;
+      }
+    } catch {
+      res.status(404).json({ error: 'Recording file not found.' });
+      return;
+    }
+    const ext = path.extname(target).toLowerCase();
+    const contentType =
+      ext === '.mp4'
+        ? 'video/mp4'
+        : ext === '.mov'
+        ? 'video/quicktime'
+        : ext === '.mkv'
+        ? 'video/x-matroska'
+        : 'video/webm';
+    const range = req.headers.range;
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Content-Type', contentType);
+    if (range) {
+      const m = /^bytes=(\d+)-(\d*)$/.exec(range);
+      if (m) {
+        const start = Number(m[1]);
+        const end = m[2] ? Math.min(stat.size - 1, Number(m[2])) : stat.size - 1;
+        if (start >= stat.size || start > end) {
+          res.status(416).setHeader('Content-Range', `bytes */${stat.size}`).end();
+          return;
+        }
+        res.status(206);
+        res.setHeader('Content-Range', `bytes ${start}-${end}/${stat.size}`);
+        res.setHeader('Content-Length', String(end - start + 1));
+        fs.createReadStream(target, { start, end }).pipe(res);
+        return;
+      }
+    }
+    res.setHeader('Content-Length', String(stat.size));
+    fs.createReadStream(target).pipe(res);
+  });
+
+  app.post('/api/media/verify', async (req, res) => {
+    if (!isAllowedOrigin(req)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const target = resolveSandboxedRecordingPath(req.body?.relativePath || req.body?.path);
+    if (!target) {
+      res.status(400).json({ error: 'Invalid recording path.' });
+      return;
+    }
+    const report = await probeMediaFile(FFPROBE_BIN, target);
+    const rel = path.relative(SERVER_RECORDINGS_ROOT, target).replace(/\\/g, '/');
+    res.json({ ...report, relativePath: `recordings/${rel}` });
+  });
+
+  app.post('/api/media/remux', async (req, res) => {
+    if (!isAllowedOrigin(req)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    if (!ffmpegAvailable) {
+      res.status(503).json({ error: 'FFmpeg is unavailable for lossless remuxing.' });
+      return;
+    }
+    const sourcePath = resolveSandboxedRecordingPath(req.body?.relativePath || req.body?.path);
+    if (!sourcePath || !fs.existsSync(sourcePath)) {
+      res.status(404).json({ error: 'Source recording file not found.' });
+      return;
+    }
+    const rawTarget = String(req.body?.targetFormat || 'mp4').toLowerCase();
+    const targetFormat: RemuxTargetFormat =
+      rawTarget === 'mov' ? 'mov' : rawTarget === 'mkv' ? 'mkv' : 'mp4';
+    const outputPath = buildNonCollidingOutputPath(sourcePath, '_remuxed', targetFormat);
+    const args = buildLosslessRemuxArgs(sourcePath, outputPath, targetFormat);
+    const result = await runFfmpegJob(FFMPEG_BIN, args);
+    if (!result.ok) {
+      fs.promises.unlink(outputPath).catch(() => {});
+      const structuredError = createStructuredRecordingError({
+        category: 'REMUX_FAILURE',
+        message: `Lossless remux to ${targetFormat.toUpperCase()} failed. Your original file was kept untouched.`,
+        format: targetFormat,
+        outputPath,
+        technicalDetail: result.stderr.trim().slice(-400),
+      });
+      res.status(422).json({ ok: false, error: structuredError.message, structuredError });
+      return;
+    }
+    const verification = await probeMediaFile(FFPROBE_BIN, outputPath);
+    const rel = path.relative(SERVER_RECORDINGS_ROOT, outputPath).replace(/\\/g, '/');
+    res.json({
+      ok: verification.playable,
+      fileName: path.basename(outputPath),
+      relativePath: `recordings/${rel}`,
+      sizeBytes: verification.sizeBytes,
+      format: targetFormat,
+      verification,
+    });
+  });
+
+  app.post('/api/media/recover', async (req, res) => {
+    if (!isAllowedOrigin(req)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    if (!ffmpegAvailable) {
+      res.status(503).json({ error: 'FFmpeg is unavailable for recording recovery.' });
+      return;
+    }
+    const sourcePath = resolveSandboxedRecordingPath(req.body?.relativePath || req.body?.path);
+    if (!sourcePath || !fs.existsSync(sourcePath)) {
+      res.status(404).json({ error: 'Recording file not found.' });
+      return;
+    }
+    const ext = path.extname(sourcePath).toLowerCase().replace('.', '');
+    const targetFormat: 'mkv' | 'mp4' | 'mov' | 'webm' =
+      ext === 'mp4' ? 'mp4' : ext === 'mov' ? 'mov' : ext === 'webm' ? 'webm' : 'mkv';
+    const outputPath = buildNonCollidingOutputPath(sourcePath, '_recovered', targetFormat);
+    const args = buildSafeRecoveryArgs(sourcePath, outputPath, targetFormat);
+    const result = await runFfmpegJob(FFMPEG_BIN, args);
+    const verification = await probeMediaFile(FFPROBE_BIN, outputPath);
+    if (!result.ok && !verification.playable) {
+      fs.promises.unlink(outputPath).catch(() => {});
+      const structuredError = createStructuredRecordingError({
+        category: 'RECOVERY_FAILURE',
+        message: 'Could not recover playable video data from this file. The original file was preserved.',
+        format: targetFormat,
+        outputPath: sourcePath,
+        technicalDetail: result.stderr.trim().slice(-400),
+      });
+      res.status(422).json({ ok: false, error: structuredError.message, structuredError });
+      return;
+    }
+    const rel = path.relative(SERVER_RECORDINGS_ROOT, outputPath).replace(/\\/g, '/');
+    res.json({
+      ok: verification.playable,
+      fileName: path.basename(outputPath),
+      relativePath: `recordings/${rel}`,
+      sizeBytes: verification.sizeBytes,
+      format: targetFormat,
+      verification,
+    });
+  });
+
+  app.post('/api/recordings/rename', async (req, res) => {
+    if (!isAllowedOrigin(req)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const sourcePath = resolveSandboxedRecordingPath(req.body?.relativePath);
+    const nextRaw = String(req.body?.newFileName || '').trim();
+    if (!sourcePath || !fs.existsSync(sourcePath) || !nextRaw) {
+      res.status(400).json({ error: 'Valid source path and new filename are required.' });
+      return;
+    }
+    const ext = path.extname(sourcePath);
+    const safeBase = path.basename(nextRaw, path.extname(nextRaw)).replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, 96);
+    if (!safeBase) {
+      res.status(400).json({ error: 'Filename contains no valid characters.' });
+      return;
+    }
+    const destPath = ensureInsideRoot(path.join(path.dirname(sourcePath), `${safeBase}${ext}`));
+    if (!destPath || fs.existsSync(destPath)) {
+      res.status(409).json({ error: 'A recording with that filename already exists.' });
+      return;
+    }
+    try {
+      await fs.promises.rename(sourcePath, destPath);
+      const rel = path.relative(SERVER_RECORDINGS_ROOT, destPath).replace(/\\/g, '/');
+      res.json({ ok: true, fileName: path.basename(destPath), relativePath: `recordings/${rel}` });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Rename failed.' });
+    }
+  });
+
+  app.delete('/api/recordings/file', async (req, res) => {
+    if (!isAllowedOrigin(req)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const target = resolveSandboxedRecordingPath(req.query['path'] || req.body?.relativePath);
+    if (!target || !fs.existsSync(target)) {
+      res.status(404).json({ error: 'Recording file not found.' });
+      return;
+    }
+    try {
+      await fs.promises.unlink(target);
+      res.json({ ok: true });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Delete failed.' });
+    }
+  });
+
   const server = http.createServer(app);
 
   if (!isProduction) {
@@ -1958,6 +2231,24 @@ async function main() {
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false },
       appType: 'spa',
+    });
+    app.use((req, res, next) => {
+      if (
+        req.path === '/' ||
+        req.path.endsWith('.html') ||
+        req.path.startsWith('/src/') ||
+        req.path.startsWith('/node_modules/.vite/deps/')
+      ) {
+        const origSetHeader = res.setHeader.bind(res);
+        res.setHeader = ((name: string, value: number | string | readonly string[]) => {
+          if (name.toLowerCase() === 'cache-control') {
+            return origSetHeader(name, 'no-store');
+          }
+          return origSetHeader(name, value);
+        }) as typeof res.setHeader;
+        origSetHeader('Cache-Control', 'no-store');
+      }
+      next();
     });
     app.use(vite.middlewares);
   } else {
@@ -2121,7 +2412,7 @@ async function main() {
           const fps = fpsOptions.includes(requestedFps) ? requestedFps : 30;
           const videoBitrateKbps = Math.max(
             2500,
-            Math.min(8000, Math.round(Number(msg['videoBitrateKbps']) || 4500))
+            Math.min(25000, Math.round(Number(msg['videoBitrateKbps']) || 8000))
           );
           const audioBitrateKbps = Math.max(
             128,
@@ -2390,6 +2681,49 @@ async function main() {
     },
   });
 
+  const recordWss = new WebSocketServer({
+    noServer: true,
+    maxPayload: 16 * 1024 * 1024,
+    verifyClient: (info, done) => {
+      if (!isAllowedOrigin(info.req)) {
+        done(false, 403, 'Forbidden origin');
+        return;
+      }
+      done(true);
+    },
+  });
+
+  interface DirectRecordSession {
+    ws: WebSocket;
+    proc: ChildProcessByStdio<Writable, null, Readable> | null;
+    outputPath: string;
+    relativePath: string;
+    fileName: string;
+    format: 'mkv' | 'mp4' | 'webm';
+    bytesWritten: number;
+    stopping: boolean;
+    lastError: string;
+  }
+
+  const activeRecordings = new Map<WebSocket, DirectRecordSession>();
+
+  const finishDirectRecording = (ws: WebSocket, reason = 'stopped') => {
+    const session = activeRecordings.get(ws);
+    if (!session || session.stopping) return;
+    session.stopping = true;
+    const proc = session.proc;
+    if (!proc) {
+      activeRecordings.delete(ws);
+      sendJson(ws, { type: 'stopped', ok: false, error: session.lastError || reason });
+      return;
+    }
+    try {
+      if (!proc.stdin.destroyed) proc.stdin.end();
+    } catch {
+      // stdin already closed
+    }
+  };
+
   server.on('upgrade', (req, socket, head) => {
     let pathname = '';
     try {
@@ -2403,6 +2737,8 @@ async function main() {
         ? wss
         : pathname === '/ws/pgm-output'
         ? pgmWss
+        : pathname === '/ws/record'
+        ? recordWss
         : null;
     if (!targetServer) {
       socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
@@ -2411,6 +2747,355 @@ async function main() {
     }
     targetServer.handleUpgrade(req, socket, head, (ws) => {
       targetServer.emit('connection', ws, req);
+    });
+  });
+
+  recordWss.on('connection', (ws: WebSocket) => {
+    sendJson(ws, { type: 'ready', ffmpegAvailable });
+
+    ws.on('message', (data: Buffer | ArrayBuffer | Buffer[], isBinary: boolean) => {
+      if (!isBinary) {
+        let msg: Record<string, unknown>;
+        try {
+          const text = Array.isArray(data)
+            ? Buffer.concat(data).toString('utf8')
+            : Buffer.isBuffer(data)
+            ? data.toString('utf8')
+            : Buffer.from(data).toString('utf8');
+          msg = JSON.parse(text) as Record<string, unknown>;
+        } catch {
+          sendJson(ws, { type: 'error', error: 'Invalid recording control message.' });
+          return;
+        }
+
+        if (msg['type'] === 'stop') {
+          finishDirectRecording(ws, 'Stopped by client');
+          return;
+        }
+
+        if (msg['type'] === 'start') {
+          if (!ffmpegAvailable) {
+            sendJson(ws, { type: 'error', error: 'FFmpeg is unavailable for direct-to-disk recording.' });
+            return;
+          }
+          if (activeRecordings.has(ws)) {
+            finishDirectRecording(ws, 'Replaced by new recording');
+          }
+
+          const rawFormat = String(msg['format'] || 'mkv').toLowerCase();
+          const format: 'mkv' | 'mp4' | 'mov' | 'webm' =
+            rawFormat === 'mp4'
+              ? 'mp4'
+              : rawFormat === 'mov'
+              ? 'mov'
+              : rawFormat === 'webm'
+              ? 'webm'
+              : 'mkv';
+          const autoRemuxToMp4 = Boolean(msg['autoRemuxToMp4']) && format === 'mkv';
+          const fragmentedMp4 = Boolean(msg['fragmentedMp4']) && format === 'mp4';
+          const splitByDurationSeconds = Math.max(0, Math.round(Number(msg['splitByDurationSeconds']) || 0));
+          const subfolder = sanitizeSubfolder(msg['subfolder']);
+          const targetDir = subfolder
+            ? path.resolve(SERVER_RECORDINGS_ROOT, subfolder)
+            : SERVER_RECORDINGS_ROOT;
+          const relCheck = path.relative(SERVER_RECORDINGS_ROOT, targetDir);
+          if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+            const structuredError = createStructuredRecordingError({
+              category: 'DISK_WRITE_FAILURE',
+              message: 'Invalid recording subfolder path.',
+              format,
+            });
+            sendJson(ws, { type: 'error', error: structuredError.message, structuredError });
+            return;
+          }
+
+          let fileName = sanitizeFilename(msg['filename']);
+          fileName = fileName.replace(/\.(mp4|mkv|mov|webm)$/i, '') + `.${format}`;
+          const rawCandidate = path.join(targetDir, fileName);
+          const outputPath = fs.existsSync(rawCandidate)
+            ? buildNonCollidingOutputPath(rawCandidate, '', format)
+            : rawCandidate;
+          fileName = path.basename(outputPath);
+          const relRaw = path.relative(SERVER_RECORDINGS_ROOT, outputPath).replace(/\\/g, '/');
+          const relativePath = isDesktopMode ? relRaw : `recordings/${relRaw}`;
+
+          try {
+            fs.mkdirSync(targetDir, { recursive: true });
+          } catch (err) {
+            const structuredError = createStructuredRecordingError({
+              category: 'DISK_WRITE_FAILURE',
+              message: 'Could not create server recordings directory.',
+              format,
+              outputPath,
+              technicalDetail: err instanceof Error ? err.message : 'mkdir failed',
+            });
+            sendJson(ws, { type: 'error', error: structuredError.message, structuredError });
+            return;
+          }
+
+          const preflightDiag = getSystemDiagnostics(targetDir);
+          if (preflightDiag.storage.totalBytes > 0 && preflightDiag.storage.availableBytes < 200 * 1024 * 1024) {
+            const structuredError = createStructuredRecordingError({
+              category: 'INSUFFICIENT_STORAGE',
+              message: 'Insufficient free disk space on the recording drive (minimum 200 MB required).',
+              format,
+              outputPath,
+              technicalDetail: `Available: ${Math.round(preflightDiag.storage.availableBytes / (1024 * 1024))} MB`,
+            });
+            sendJson(ws, { type: 'error', error: structuredError.message, structuredError });
+            return;
+          }
+
+          const requestedEncoder = String(msg['encoder'] || 'auto');
+          const encoderName = selectRecordingEncoder(requestedEncoder, ffmpegEncoders);
+          const { width, height } = resolveRecordingDimensions(String(msg['resolution'] || '1280x720'));
+          const aspectRatio = msg['aspectRatio'] === '9:16' ? '9:16' : '16:9';
+          const targetW = aspectRatio === '9:16' ? height : width;
+          const targetH = aspectRatio === '9:16' ? width : height;
+          const fps: 30 | 60 = Number(msg['fps']) === 60 ? 60 : 30;
+          const presetRaw = String(msg['preset'] || 'intelligent-quality');
+          const presetMode: ObsPresetMode =
+            presetRaw === 'obs-reference' || presetRaw === 'automatic-performance'
+              ? presetRaw
+              : 'intelligent-quality';
+          const rcRaw = String(msg['rateControl'] || 'crf');
+          const rateControl: ObsRateControl =
+            rcRaw === 'icq' || rcRaw === 'cqp' || rcRaw === 'cbr' ? rcRaw : 'crf';
+          const tuRaw = String(msg['targetUsage'] || 'tu4');
+          const targetUsage: ObsTargetUsage =
+            tuRaw === 'tu1' ||
+            tuRaw === 'tu2' ||
+            tuRaw === 'tu3' ||
+            tuRaw === 'tu4' ||
+            tuRaw === 'tu5' ||
+            tuRaw === 'tu6' ||
+            tuRaw === 'tu7'
+              ? tuRaw
+              : 'tu4';
+          const profRaw = String(msg['profile'] || 'high');
+          const profile: ObsProfile =
+            profRaw === 'baseline' || profRaw === 'main' ? profRaw : 'high';
+          const latency: ObsLatency = msg['latency'] === 'low' ? 'low' : 'normal';
+          const bitrateKbps = Math.max(250, Math.min(100_000, Number(msg['bitrate']) || 5000));
+          const qualityLevel = Math.max(1, Math.min(51, Number(msg['quality']) || 18));
+          const keyframeSeconds = Math.max(1, Math.min(10, Number(msg['keyframeSeconds']) || 2));
+          const bFrames = Math.max(0, Math.min(4, Number(msg['bFrames']) || 3));
+          const audioBitrateKbps = Math.max(64, Math.min(320, Number(msg['audioBitrate']) || 192));
+
+          const args = buildObsRecordingFfmpegArgs({
+            inputPath: 'pipe:0',
+            outputPath,
+            format,
+            presetMode,
+            encoderName,
+            rateControl,
+            bitrateKbps,
+            qualityLevel,
+            targetUsage,
+            profile,
+            keyframeSeconds,
+            latency,
+            bFrames,
+            audioTrack: 1,
+            audioBitrateKbps,
+            width: targetW,
+            height: targetH,
+            fps,
+            fragmentedMp4,
+            splitByDurationSeconds: splitByDurationSeconds >= 10 ? splitByDurationSeconds : undefined,
+          });
+          // Enable real stats lines for live FFmpeg telemetry (frame, fps, bitrate, drop, dup, size)
+          const logLevelIdx = args.indexOf('-loglevel');
+          args.splice(logLevelIdx >= 0 ? logLevelIdx + 2 : 0, 0, '-stats');
+
+          const session: DirectRecordSession = {
+            ws,
+            proc: null,
+            outputPath,
+            relativePath,
+            fileName,
+            format: format === 'mov' ? 'mp4' : format,
+            bytesWritten: 0,
+            stopping: false,
+            lastError: '',
+          };
+
+          const proc = spawn(FFMPEG_BIN, args, {
+            shell: false,
+            stdio: ['pipe', 'ignore', 'pipe'],
+          });
+          session.proc = proc;
+          activeRecordings.set(ws, session);
+
+          let stderrBuf = '';
+          let lastProgressAt = 0;
+          let lastFileSize = 0;
+          const startedAt = Date.now();
+          let encFrames = 0;
+          let encFps = 0;
+          let encBitrate = 0;
+          let encDrops = 0;
+          let encDups = 0;
+
+          proc.stdin.on('error', () => {});
+          proc.stderr.on('data', (chunk: Buffer) => {
+            stderrBuf += chunk.toString('utf8');
+            const lines = stderrBuf.split(/[\r\n]+/);
+            stderrBuf = lines.pop() ?? '';
+            for (const rawLine of lines) {
+              const line = rawLine.trim();
+              if (!line) continue;
+              const frameM = line.match(/frame=\s*(\d+)/);
+              const fpsM = line.match(/fps=\s*([\d.]+)/);
+              const brM = line.match(/bitrate=\s*([\d.]+)\s*kbits\/s/);
+              const dropM = line.match(/drop=\s*(\d+)/);
+              const dupM = line.match(/dup=\s*(\d+)/);
+              if (frameM || fpsM || brM || dropM || dupM) {
+                if (frameM) encFrames = Number(frameM[1]);
+                if (fpsM) encFps = Number(fpsM[1]);
+                if (brM) encBitrate = Math.round(Number(brM[1]));
+                if (dropM) encDrops = Number(dropM[1]);
+                if (dupM) encDups = Number(dupM[1]);
+                const now = Date.now();
+                if (now - lastProgressAt >= 500) {
+                  let diskBytes = lastFileSize;
+                  try {
+                    diskBytes = fs.statSync(outputPath).size;
+                  } catch {}
+                  const dtSec = Math.max(0.1, (now - (lastProgressAt || startedAt)) / 1000);
+                  const writeSpeedBps = Math.max(0, Math.round((diskBytes - lastFileSize) / dtSec));
+                  lastFileSize = diskBytes;
+                  lastProgressAt = now;
+                  sendJson(ws, {
+                    type: 'progress',
+                    encodedFrames: encFrames,
+                    fps: encFps,
+                    bitrateKbps: encBitrate,
+                    droppedFrames: encDrops,
+                    dupFrames: encDups,
+                    fileSizeBytes: diskBytes,
+                    writeSpeedBps,
+                    elapsedSeconds: Math.max(0, Math.floor((now - startedAt) / 1000)),
+                    encodingLag: encFps > 0 && encFps < fps * 0.85,
+                  });
+                }
+              } else {
+                session.lastError = line.slice(-260);
+              }
+            }
+          });
+          proc.on('error', (err) => {
+            if (activeRecordings.get(ws) === session) activeRecordings.delete(ws);
+            const structuredError = createStructuredRecordingError({
+              category: 'ENCODER_INIT_FAILURE',
+              message: `FFmpeg encoder failed to start: ${err.message}`,
+              format,
+              encoder: encoderName,
+              resolution: `${targetW}x${targetH}`,
+              fps,
+              outputPath,
+              technicalDetail: err.message,
+            });
+            sendJson(ws, { type: 'stopped', ok: false, error: structuredError.message, structuredError });
+          });
+          proc.on('close', async (code) => {
+            if (activeRecordings.get(ws) === session) activeRecordings.delete(ws);
+            let fileSize = 0;
+            try {
+              fileSize = fs.statSync(outputPath).size;
+            } catch {}
+            if (code === 0 && fileSize > 0) {
+              const verification = await probeMediaFile(FFPROBE_BIN, outputPath);
+              let remuxedRelativePath = '';
+              let remuxWarning = '';
+              if (autoRemuxToMp4 && format === 'mkv') {
+                const mp4Path = buildNonCollidingOutputPath(outputPath, '', 'mp4');
+                const remuxRes = await runFfmpegJob(
+                  FFMPEG_BIN,
+                  buildLosslessRemuxArgs(outputPath, mp4Path, 'mp4')
+                );
+                if (remuxRes.ok) {
+                  const mp4Rel = path.relative(SERVER_RECORDINGS_ROOT, mp4Path).replace(/\\/g, '/');
+                  remuxedRelativePath = isDesktopMode ? mp4Rel : `recordings/${mp4Rel}`;
+                } else {
+                  fs.promises.unlink(mp4Path).catch(() => {});
+                  remuxWarning = `Optional MP4 remux failed (master MKV preserved): ${remuxRes.stderr.trim().slice(-160)}`;
+                }
+              }
+              sendJson(ws, {
+                type: 'stopped',
+                ok: true,
+                fileName,
+                relativePath,
+                sizeBytes: fileSize,
+                format,
+                encoder: encoderName,
+                verification,
+                remuxedRelativePath: remuxedRelativePath || undefined,
+                remuxWarning: remuxWarning || undefined,
+              });
+            } else {
+              const category = classifyFfmpegError(session.lastError);
+              const structuredError = createStructuredRecordingError({
+                category,
+                message: session.lastError || `FFmpeg exited with code ${code ?? 'unknown'}.`,
+                format,
+                encoder: encoderName,
+                resolution: `${targetW}x${targetH}`,
+                fps,
+                outputPath,
+                technicalDetail: session.lastError || `Exit code: ${code ?? 'unknown'}`,
+              });
+              sendJson(ws, {
+                type: 'stopped',
+                ok: false,
+                error: structuredError.message,
+                structuredError,
+              });
+            }
+          });
+
+          sendJson(ws, {
+            type: 'started',
+            fileName,
+            relativePath,
+            format,
+            encoder: encoderName,
+            fallbackNotice:
+              requestedEncoder === 'qsv' && encoderName !== 'h264_qsv'
+                ? 'Intel Quick Sync was unavailable on this machine; fell back to libx264 software encoding.'
+                : requestedEncoder === 'nvenc' && encoderName !== 'h264_nvenc'
+                ? 'NVIDIA NVENC was unavailable; fell back to libx264 software encoding.'
+                : requestedEncoder === 'amf' && encoderName !== 'h264_amf'
+                ? 'AMD AMF was unavailable; fell back to libx264 software encoding.'
+                : undefined,
+          });
+        }
+        return;
+      }
+
+      const session = activeRecordings.get(ws);
+      if (!session || session.stopping || !session.proc) return;
+      const chunk = Array.isArray(data)
+        ? Buffer.concat(data)
+        : Buffer.isBuffer(data)
+        ? data
+        : Buffer.from(data);
+      session.bytesWritten += chunk.length;
+      try {
+        if (session.proc.stdin.writableLength < 64 * 1024 * 1024) {
+          session.proc.stdin.write(chunk);
+        } else {
+          session.lastError = 'Encoder fell too far behind; lower FPS or resolution for this machine.';
+          finishDirectRecording(ws, session.lastError);
+        }
+      } catch {
+        // ignore broken pipe on stop race
+      }
+    });
+
+    ws.on('close', () => {
+      finishDirectRecording(ws, 'Client disconnected');
     });
   });
 
@@ -2706,12 +3391,14 @@ async function main() {
   };
   wss.on('connection', markWebSocketAlive);
   pgmWss.on('connection', markWebSocketAlive);
+  recordWss.on('connection', markWebSocketAlive);
   const wsHeartbeat = setInterval(() => {
-    const clients = new Set([...wss.clients, ...pgmWss.clients]);
+    const clients = new Set([...wss.clients, ...pgmWss.clients, ...recordWss.clients]);
     clients.forEach((client) => {
       if (wsAliveMap.get(client) === false) {
         stopSession(client, 'Client heartbeat lost');
         stopPgmOutput(client, 'Client heartbeat lost');
+        finishDirectRecording(client, 'Client heartbeat lost');
         try {
           client.terminate();
         } catch {}
@@ -2725,6 +3412,7 @@ async function main() {
   }, 25_000);
   wss.on('close', () => clearInterval(wsHeartbeat));
   pgmWss.on('close', () => clearInterval(wsHeartbeat));
+  recordWss.on('close', () => clearInterval(wsHeartbeat));
 
   let isShuttingDown = false;
   const handleShutdown = () => {
@@ -2737,12 +3425,19 @@ async function main() {
     const pgmChildren = Array.from(activePgmOutputs.values())
       .map((session) => session.proc)
       .filter((proc): proc is NonNullable<typeof proc> => proc !== null);
-    const ffmpegChildren = [...streamChildren, ...pgmChildren];
+    const recordChildren = Array.from(activeRecordings.values())
+      .map((session) => session.proc)
+      .filter((proc): proc is NonNullable<typeof proc> => proc !== null);
+    const ffmpegChildren = [...streamChildren, ...pgmChildren, ...recordChildren];
     clearInterval(wsHeartbeat);
     stopAllRelays('Server shutting down');
     stopAllPgmOutputs('Server shutting down');
+    for (const ws of Array.from(activeRecordings.keys())) {
+      finishDirectRecording(ws, 'Server shutting down');
+    }
     for (const client of wss.clients) client.terminate();
     for (const client of pgmWss.clients) client.terminate();
+    for (const client of recordWss.clients) client.terminate();
 
     let forceShutdownTimer: NodeJS.Timeout;
     const finishWhenChildrenExit = () => {

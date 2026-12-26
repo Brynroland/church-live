@@ -470,8 +470,9 @@ export default function App() {
 
             try {
               const stream = await openCameraCapture(deviceId, {
-                width: { ideal: 1280 },
-                height: { ideal: 720 },
+                width: { ideal: 1920 },
+                height: { ideal: 1080 },
+                frameRate: { ideal: 60 },
               });
               if (disposed) {
                 stream.getTracks().forEach((streamTrack) => streamTrack.stop());
@@ -1013,7 +1014,7 @@ export default function App() {
     defaultSpeaker: lowerThirdOverlay.title || 'Senior Pastor',
     videoBitrateKbps: streamSettings.recordBitrateKbps,
     audioBitrateKbps: streamSettings.audioBitrateKbps,
-    recordingResolution: streamSettings.recordResolution,
+    recordingResolution: recordingConfig.resolution,
     recordingMode,
     recordingFormat,
     recordingConfig,
@@ -1056,6 +1057,7 @@ export default function App() {
     previewSplitVisible,
     backdropSrc,
     isCaptureActive: false,
+    targetFps: recordingConfig.fps,
   });
 
   const isCaptureActive =
@@ -1087,6 +1089,7 @@ export default function App() {
       previewSplitVisible,
       backdropSrc,
       isCaptureActive,
+      targetFps: recordingConfig.fps,
     };
   }, [
     ambientMotion,
@@ -1106,6 +1109,7 @@ export default function App() {
     previewLyricsOverlay,
     previewSplitVisible,
     programCameraId,
+    recordingConfig.fps,
     showSafeGuides,
     splitScreen,
     transitionType,
@@ -1183,13 +1187,9 @@ export default function App() {
     let outputFrameRequestInFlight = false;
     let activeOutputModes: string[] = [];
 
-    const isLowSpec =
-      typeof navigator !== 'undefined' &&
-      typeof navigator.hardwareConcurrency === 'number' &&
-      navigator.hardwareConcurrency <= 4;
-    const targetFrameMs = isLowSpec ? 1000 / 24 : 1000 / 30;
+    const targetFrameMs = 1000 / 30;
     const idleFrameMs = 1000 / 10;
-    const previewFrameMs = isLowSpec ? 1000 / 10 : 1000 / 12;
+    const previewFrameMs = 1000 / 30;
 
     const ctxCache = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D>();
     const getCtx = (canvas: HTMLCanvasElement | null): CanvasRenderingContext2D | null => {
@@ -1225,12 +1225,11 @@ export default function App() {
       }
     };
 
-    const canvasToWebp = (canvas: HTMLCanvasElement) =>
+    const canvasToLosslessPng = (canvas: HTMLCanvasElement) =>
       new Promise<Blob>((resolve, reject) => {
         canvas.toBlob(
           (blob) => (blob ? resolve(blob) : reject(new Error('Could not encode OBS output frame.'))),
-          'image/webp',
-          0.82
+          'image/png'
         );
       });
 
@@ -1251,13 +1250,16 @@ export default function App() {
           camera.kind === 'playlist' ||
           camera.kind === 'slideshow')
       );
+      const activeTargetFrameMs = s.isCaptureActive
+        ? 1000 / Math.max(24, s.targetFps || 30)
+        : targetFrameMs;
       const liveFrameMs =
-        s.isCaptureActive || tr.active || hasLiveProgramSource ? targetFrameMs : idleFrameMs;
+        s.isCaptureActive || tr.active || hasLiveProgramSource ? activeTargetFrameMs : idleFrameMs;
       const minInterval =
         document.hidden && !s.isCaptureActive && !tr.active
           ? 200
           : tr.active
-          ? Math.min(targetFrameMs, 1000 / 30)
+          ? Math.min(activeTargetFrameMs, 1000 / 30)
           : liveFrameMs;
 
       if (now - lastFrameRender < minInterval - 1) {
@@ -1383,11 +1385,15 @@ export default function App() {
         if (hasProgramOverlay) {
           if (!rawProgramCanvasRef.current) {
             const off = document.createElement('canvas');
-            off.width = 1280;
-            off.height = 720;
+            off.width = pgmCanvas.width;
+            off.height = pgmCanvas.height;
             rawProgramCanvasRef.current = off;
           }
           const rawCanvas = rawProgramCanvasRef.current;
+          if (rawCanvas.width !== pgmCanvas.width || rawCanvas.height !== pgmCanvas.height) {
+            rawCanvas.width = pgmCanvas.width;
+            rawCanvas.height = pgmCanvas.height;
+          }
           const rawCtx = getCtx(rawCanvas);
           if (rawCtx) {
             renderBroadcastScene({
@@ -1460,7 +1466,8 @@ export default function App() {
         }
       }
 
-      if (now - lastOutputClientCheck >= 500) {
+      const outputPollInterval = activeOutputModes.length > 0 ? 500 : 2000;
+      if ((!document.hidden || activeOutputModes.length > 0) && now - lastOutputClientCheck >= outputPollInterval) {
         lastOutputClientCheck = now;
         void refreshOutputClients();
       }
@@ -1469,7 +1476,7 @@ export default function App() {
         pgmCanvas &&
         activeOutputModes.length > 0 &&
         !outputFrameRequestInFlight &&
-        now - lastOutputFrameAt >= 125
+        now - lastOutputFrameAt >= 33
       ) {
         lastOutputFrameAt = now;
         const outputCanvases = new Map<string, HTMLCanvasElement>();
@@ -1484,8 +1491,10 @@ export default function App() {
           const overlayCanvas =
             outputOverlayCanvasRef.current ??
             (outputOverlayCanvasRef.current = document.createElement('canvas'));
-          overlayCanvas.width = pgmCanvas.width;
-          overlayCanvas.height = pgmCanvas.height;
+          if (overlayCanvas.width !== pgmCanvas.width || overlayCanvas.height !== pgmCanvas.height) {
+            overlayCanvas.width = pgmCanvas.width;
+            overlayCanvas.height = pgmCanvas.height;
+          }
           const overlayCtx = overlayCanvas.getContext('2d', { alpha: true });
           if (overlayCtx) {
             renderBroadcastScene({
@@ -1516,10 +1525,10 @@ export default function App() {
           outputFrameRequestInFlight = true;
           void Promise.all(
             Array.from(outputCanvases, async ([mode, canvas]) => {
-              const blob = await canvasToWebp(canvas);
+              const blob = await canvasToLosslessPng(canvas);
               const response = await fetch(`/api/output/frame/${mode}`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'image/webp' },
+                headers: { 'Content-Type': 'image/png' },
                 body: blob,
               });
               if (!response.ok) {
@@ -1756,8 +1765,9 @@ export default function App() {
     setDeviceError(null);
     try {
       const stream = await openCameraCapture(camera.deviceId, {
-        width: { ideal: 1280 },
-        height: { ideal: 720 },
+        width: { ideal: 1920 },
+        height: { ideal: 1080 },
+        frameRate: { ideal: 60 },
       });
       const track = stream.getVideoTracks()[0];
       if (!track) {
@@ -1791,7 +1801,7 @@ export default function App() {
       let stream: MediaStream;
       try {
         stream = await navigator.mediaDevices.getDisplayMedia({
-          video: true,
+          video: { frameRate: { ideal: 60 } },
           audio: true,
         });
       } catch (err) {
@@ -2570,6 +2580,7 @@ export default function App() {
           programCamera={programCamera}
           splitActive={splitScreen.visible}
           splitPreviewActive={previewSplitVisible}
+          isFullHdCanvas={true}
           onOpenSplitScreen={() => {
             setActiveDock('split-screen');
             setIsDockOpen(true);
@@ -3024,7 +3035,7 @@ export default function App() {
               onChangeRecordingMode={setRecordingMode}
               recordingFormat={recordingFormat}
               onChangeRecordingFormat={setRecordingFormat}
-              recordingResolution={streamSettings.recordResolution}
+              recordingResolution={recordingConfig.resolution}
               onChangeRecordingResolution={(resolution) => {
                 setStreamSettings((previous) => ({ ...previous, recordResolution: resolution }));
                 setRecordingConfig((previous) => ({ ...previous, resolution }));
@@ -3064,6 +3075,9 @@ export default function App() {
               landscapeBytes={recorder.landscapeBytes}
               portraitBytes={recorder.portraitBytes}
               recordingError={recorder.error}
+              lastErrorInfo={recorder.lastErrorInfo}
+              encoderNotice={recorder.encoderNotice}
+              liveMetrics={recorder.liveMetrics}
               lastSavedMessage={recorder.lastSavedMessage}
               onStartRecording={recorder.startRecording}
               onPauseRecording={recorder.pauseRecording}

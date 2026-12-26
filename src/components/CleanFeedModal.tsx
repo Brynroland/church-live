@@ -23,8 +23,13 @@ export function CleanFeedModal({ sourceCanvasRef, onClose }: CleanFeedModalProps
       const src = sourceCanvasRef.current;
       const dst = mirrorRef.current;
       if (src && dst) {
-        const ctx = dst.getContext('2d');
+        if (dst.width !== src.width || dst.height !== src.height) {
+          dst.width = src.width;
+          dst.height = src.height;
+        }
+        const ctx = dst.getContext('2d', { alpha: false });
         if (ctx) {
+          ctx.imageSmoothingEnabled = false;
           ctx.drawImage(src, 0, 0, dst.width, dst.height);
         }
       }
@@ -43,8 +48,8 @@ export function CleanFeedModal({ sourceCanvasRef, onClose }: CleanFeedModalProps
     >
       <canvas
         ref={mirrorRef}
-        width={1280}
-        height={720}
+        width={1920}
+        height={1080}
         className="w-full h-full max-w-full max-h-full object-contain"
       />
       <button

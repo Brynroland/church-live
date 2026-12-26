@@ -420,7 +420,7 @@ export function PgmOutputView({
         <div className="mt-3 space-y-3">
           <div>
             <p className="mt-1 text-[11px] text-slate-400">
-              Recommended defaults work for most streams. The Program source is 720p; 1080p is upscaled.
+              Recommended defaults work for most streams. Selecting 1080p renders the Program canvas natively at 1920×1080.
             </p>
           </div>
           <div className={`text-[10px] ${audioEnabled ? 'text-emerald-300' : 'text-amber-300'}`}>
@@ -439,7 +439,7 @@ export function PgmOutputView({
               }
             >
               <option value="1280x720">1280 × 720</option>
-              <option value="1920x1080">1920 × 1080 (upscaled)</option>
+              <option value="1920x1080">1920 × 1080 (Full HD)</option>
             </select>
           </Field>
           <Field label="Frame rate">
@@ -459,8 +459,8 @@ export function PgmOutputView({
               className={inputClass}
               type="number"
               min={2500}
-              max={8000}
-              step={100}
+              max={25000}
+              step={250}
               value={settings.videoBitrateKbps}
               disabled={rtmpBusy || srtBusy}
               onChange={(event) => onUpdateSettings({ videoBitrateKbps: Number(event.target.value) })}

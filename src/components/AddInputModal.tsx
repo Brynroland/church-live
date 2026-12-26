@@ -638,7 +638,11 @@ export function AddInputModal({
         cameraStreamRef.current && cameraStreamDeviceId === selectedVideoDeviceId
           ? cameraStreamRef.current
           : existing?.stream ??
-            (newlyOpenedStream = await openCameraCapture(selectedVideoDeviceId, {}));
+            (newlyOpenedStream = await openCameraCapture(selectedVideoDeviceId, {
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+              frameRate: { ideal: 60 },
+            }));
       await verifyCameraStream(stream);
       if (!isMountedRef.current) {
         if (newlyOpenedStream) newlyOpenedStream.getTracks().forEach((track) => track.stop());

@@ -92,6 +92,8 @@ export function renderPortraitScene(params: RenderPortraitParams): void {
   const sh = baseFrame.height;
   if (!sw || !sh) return;
 
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   ctx.clearRect(0, 0, width, height);
   ctx.fillStyle = '#07090D';
   ctx.fillRect(0, 0, width, height);
@@ -140,31 +142,43 @@ export function renderPortraitScene(params: RenderPortraitParams): void {
     ctx.drawImage(baseFrame, (width - drawW) / 2, (height - drawH) / 2, drawW, drawH);
   }
 
+  // Scale overlay coordinates proportionally so 1080×1920 Full HD renders razor-sharp
+  // typography identical in layout to 720×1280.
+  const vw = 720;
+  const vh = 1280;
+  const uiScale = width / vw;
+  const drawCrispShadowText = (text: string, x: number, y: number, fill: string, offsetY = 2) => {
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
+    ctx.fillText(text, x, y + offsetY);
+    ctx.fillStyle = fill;
+    ctx.fillText(text, x, y);
+  };
+
   // Render crisp vertical-friendly overlays so text never clips on TikTok 9:16!
   if (countdown.visible) {
     ctx.save();
+    ctx.scale(uiScale, uiScale);
     if (countdown.layout === 'fullscreen') {
       ctx.fillStyle = 'rgba(7, 9, 13, 0.72)';
-      ctx.fillRect(0, 0, width, height);
+      ctx.fillRect(0, 0, vw, vh);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.font = '600 28px "Outfit", sans-serif';
       ctx.fillStyle = '#60A5FA';
-      const titleLines = wrapVerticalText(ctx, countdown.title || 'Service Begins In', width - 90);
-      titleLines.forEach((line, i) => ctx.fillText(line, width / 2, height * 0.36 + i * 36));
+      const titleLines = wrapVerticalText(ctx, countdown.title || 'Service Begins In', vw - 90);
+      titleLines.forEach((line, i) => ctx.fillText(line, vw / 2, vh * 0.36 + i * 36));
       ctx.font = '600 112px "JetBrains Mono", monospace';
-      ctx.fillStyle = '#F8FAFC';
-      ctx.fillText(formatCountdown(countdown.remainingSeconds), width / 2, height * 0.5);
+      drawCrispShadowText(formatCountdown(countdown.remainingSeconds), vw / 2, vh * 0.5, '#F8FAFC', 4);
       if (countdown.subtitle) {
         ctx.font = '400 24px "DM Sans", sans-serif';
         ctx.fillStyle = 'rgba(241, 245, 249, 0.8)';
-        const subLines = wrapVerticalText(ctx, countdown.subtitle, width - 100);
-        subLines.forEach((line, i) => ctx.fillText(line, width / 2, height * 0.63 + i * 34));
+        const subLines = wrapVerticalText(ctx, countdown.subtitle, vw - 100);
+        subLines.forEach((line, i) => ctx.fillText(line, vw / 2, vh * 0.63 + i * 34));
       }
     } else {
       const boxW = 240;
       const boxH = 88;
-      const x = (width - boxW) / 2;
+      const x = (vw - boxW) / 2;
       const y = 72;
       roundRect(ctx, x, y, boxW, boxH, 10);
       ctx.fillStyle = 'rgba(11, 14, 20, 0.88)';
@@ -175,10 +189,10 @@ export function renderPortraitScene(params: RenderPortraitParams): void {
       ctx.textBaseline = 'top';
       ctx.font = '500 14px "DM Sans", sans-serif';
       ctx.fillStyle = '#60A5FA';
-      ctx.fillText(countdown.title || 'Starts In', width / 2, y + 14);
+      ctx.fillText(countdown.title || 'Starts In', vw / 2, y + 14);
       ctx.font = '600 36px "JetBrains Mono", monospace';
       ctx.fillStyle = '#F8FAFC';
-      ctx.fillText(formatCountdown(countdown.remainingSeconds), width / 2, y + 36);
+      ctx.fillText(formatCountdown(countdown.remainingSeconds), vw / 2, y + 36);
     }
     ctx.restore();
     return;
@@ -187,34 +201,33 @@ export function renderPortraitScene(params: RenderPortraitParams): void {
   // Lyrics overlay tuned for 9:16 mobile safe zone (keeps bottom clear of TikTok chat/icons)
   if (lyrics.visible && lyrics.text.trim()) {
     ctx.save();
+    ctx.scale(uiScale, uiScale);
     if (lyrics.layout === 'fullscreen') {
       ctx.fillStyle = 'rgba(7, 9, 13, 0.72)';
-      ctx.fillRect(0, 0, width, height);
+      ctx.fillRect(0, 0, vw, vh);
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.font = '600 42px "Outfit", sans-serif';
-      const lines = wrapVerticalText(ctx, lyrics.text, width - 96);
+      const lines = wrapVerticalText(ctx, lyrics.text, vw - 96);
       const lh = 56;
-      const startY = (height - lines.length * lh) / 2 + lh / 2;
-      ctx.fillStyle = '#FFFFFF';
-      lines.forEach((l, i) => ctx.fillText(l, width / 2, startY + i * lh));
+      const startY = (vh - lines.length * lh) / 2 + lh / 2;
+      lines.forEach((l, i) => drawCrispShadowText(l, vw / 2, startY + i * lh, '#FFFFFF', 3));
     } else {
-      const grad = ctx.createLinearGradient(0, height * 0.62, 0, height);
+      const grad = ctx.createLinearGradient(0, vh * 0.62, 0, vh);
       grad.addColorStop(0, 'rgba(7,9,13,0)');
       grad.addColorStop(0.5, 'rgba(7,9,13,0.78)');
       grad.addColorStop(1, 'rgba(7,9,13,0.92)');
       ctx.fillStyle = grad;
-      ctx.fillRect(0, height * 0.62, width, height * 0.38);
+      ctx.fillRect(0, vh * 0.62, vw, vh * 0.38);
 
       ctx.textAlign = 'center';
       ctx.textBaseline = 'bottom';
       ctx.font = '600 32px "Outfit", sans-serif';
-      ctx.fillStyle = '#FFFFFF';
-      const lines = wrapVerticalText(ctx, lyrics.text, width - 84).slice(0, 5);
+      const lines = wrapVerticalText(ctx, lyrics.text, vw - 84).slice(0, 5);
       const lh = 42;
       const bottomSafe = 210;
       lines.forEach((l, i) => {
-        ctx.fillText(l, width / 2, height - bottomSafe - (lines.length - 1 - i) * lh);
+        drawCrispShadowText(l, vw / 2, vh - bottomSafe - (lines.length - 1 - i) * lh, '#FFFFFF', 2);
       });
     }
     ctx.restore();
@@ -226,63 +239,51 @@ export function renderPortraitScene(params: RenderPortraitParams): void {
     const referenceLabel = [bible.reference, bible.translation].filter(Boolean).join(' · ');
 
     ctx.save();
+    ctx.scale(uiScale, uiScale);
     if (bible.layout === 'fullscreen') {
       ctx.fillStyle = 'rgba(7, 9, 13, 0.72)';
-      ctx.fillRect(0, 0, width, height);
+      ctx.fillRect(0, 0, vw, vh);
 
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       const fontPx = verseText.length > 220 ? 30 : verseText.length > 120 ? 34 : 40;
       ctx.font = `600 ${fontPx}px "Outfit", sans-serif`;
-      const lines = wrapVerticalText(ctx, `“${verseText}”`, width - 96);
+      const lines = wrapVerticalText(ctx, `“${verseText}”`, vw - 96);
       const lh = Math.round(fontPx * 1.36);
-      const startY = (height - lines.length * lh) / 2 + lh / 2 - 16;
+      const startY = (vh - lines.length * lh) / 2 + lh / 2 - 16;
 
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
-      ctx.shadowBlur = 16;
-      ctx.shadowOffsetY = 3;
-      ctx.fillStyle = '#FFFFFF';
-      lines.forEach((l, i) => ctx.fillText(l, width / 2, startY + i * lh));
+      lines.forEach((l, i) => drawCrispShadowText(l, vw / 2, startY + i * lh, '#FFFFFF', 3));
 
       if (referenceLabel) {
-        ctx.shadowBlur = 0;
-        ctx.shadowOffsetY = 0;
         ctx.font = '500 20px "DM Sans", sans-serif';
         ctx.fillStyle = 'rgba(241, 245, 249, 0.72)';
-        ctx.fillText(referenceLabel, width / 2, Math.min(height - 140, startY + lines.length * lh + 26));
+        ctx.fillText(referenceLabel, vw / 2, Math.min(vh - 140, startY + lines.length * lh + 26));
       }
     } else {
       const fontPx = verseText.length > 220 ? 24 : verseText.length > 130 ? 27 : 31;
       ctx.font = `600 ${fontPx}px "Outfit", sans-serif`;
-      const lines = wrapVerticalText(ctx, verseText, width - 84).slice(0, 7);
+      const lines = wrapVerticalText(ctx, verseText, vw - 84).slice(0, 7);
       const lh = Math.round(fontPx * 1.32);
       const bottomSafe = referenceLabel ? 224 : 210;
-      const topTextY = height - bottomSafe - lines.length * lh;
+      const topTextY = vh - bottomSafe - lines.length * lh;
 
-      const fadeTop = Math.max(height * 0.42, Math.min(height * 0.62, topTextY - 120));
-      const grad = ctx.createLinearGradient(0, fadeTop, 0, height);
+      const fadeTop = Math.max(vh * 0.42, Math.min(vh * 0.62, topTextY - 120));
+      const grad = ctx.createLinearGradient(0, fadeTop, 0, vh);
       grad.addColorStop(0, 'rgba(7,9,13,0)');
       grad.addColorStop(0.5, 'rgba(7,9,13,0.78)');
       grad.addColorStop(1, 'rgba(7,9,13,0.92)');
       ctx.fillStyle = grad;
-      ctx.fillRect(0, fadeTop, width, height - fadeTop);
+      ctx.fillRect(0, fadeTop, vw, vh - fadeTop);
 
       ctx.textAlign = 'center';
       ctx.textBaseline = 'bottom';
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.75)';
-      ctx.shadowBlur = 12;
-      ctx.shadowOffsetY = 2;
-      ctx.fillStyle = '#FFFFFF';
       lines.forEach((l, i) => {
-        ctx.fillText(l, width / 2, height - bottomSafe - (lines.length - 1 - i) * lh);
+        drawCrispShadowText(l, vw / 2, vh - bottomSafe - (lines.length - 1 - i) * lh, '#FFFFFF', 2);
       });
 
       if (referenceLabel) {
-        ctx.shadowBlur = 8;
-        ctx.shadowOffsetY = 1;
         ctx.font = '500 18px "DM Sans", sans-serif';
-        ctx.fillStyle = 'rgba(241, 245, 249, 0.75)';
-        ctx.fillText(referenceLabel, width / 2, height - 188);
+        drawCrispShadowText(referenceLabel, vw / 2, vh - 188, 'rgba(241, 245, 249, 0.75)', 1.5);
       }
     }
     ctx.restore();
@@ -291,11 +292,12 @@ export function renderPortraitScene(params: RenderPortraitParams): void {
   // Lower third tuned above TikTok mobile UI overlay area
   if (lowerThird.visible && (lowerThird.title.trim() || lowerThird.subtitle.trim())) {
     ctx.save();
+    ctx.scale(uiScale, uiScale);
     const isAccent = lowerThird.style === 'amber' || lowerThird.style === 'blue';
-    const boxW = width - 76;
+    const boxW = vw - 76;
     const boxH = lowerThird.subtitle.trim() ? 98 : 66;
     const x = 38;
-    const y = height - boxH - 140;
+    const y = vh - boxH - 140;
     roundRect(ctx, x, y, boxW, boxH, 10);
     ctx.fillStyle = 'rgba(11, 14, 20, 0.9)';
     ctx.fill();

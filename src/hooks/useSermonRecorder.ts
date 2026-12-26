@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  MediaVerificationInfo,
   RecordingDestination,
+  RecordingErrorInfo,
   RecordingFormat,
   RecordingItem,
+  RecordingLiveMetrics,
   RecordingMode,
   RecordingResolution,
   RecordingConfiguration,
@@ -45,6 +48,22 @@ interface ActiveTrackRecorder {
   bytes: number;
   audioCleanup: (() => void) | null;
   finalized: boolean;
+  directWs?: WebSocket | null;
+  directReady?: boolean;
+  directSendChain?: Promise<void>;
+  directResultPromise?: Promise<{
+    ok: boolean;
+    fileName?: string;
+    relativePath?: string;
+    sizeBytes?: number;
+    format?: RecordingFormat;
+    encoder?: string;
+    error?: string;
+    verification?: MediaVerificationInfo;
+    remuxedRelativePath?: string;
+    remuxWarning?: string;
+    structuredError?: RecordingErrorInfo;
+  }> | null;
 }
 
 interface RecordedSessionMeta {
@@ -63,13 +82,23 @@ interface RecordedSessionMeta {
 }
 
 function getPreferredMimeTypes(format: RecordingFormat): string[] {
+  // Prefer H.264 High Profile (640028/64001F, CABAC + B-frames) over Baseline (42E01E),
+  // which delivers ~25-40% better visual quality per bit on the same CPU/GPU budget.
+  const h264HighToBaseline = [
+    'video/mp4;codecs=avc1.640028,mp4a.40.2',
+    'video/mp4;codecs=avc1.64001F,mp4a.40.2',
+    'video/mp4;codecs=avc1.4D4028,mp4a.40.2',
+    'video/mp4;codecs=avc1.4D401F,mp4a.40.2',
+    'video/mp4;codecs=avc1,mp4a.40.2',
+    'video/mp4;codecs=h264,aac',
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/mp4;codecs=avc1',
+    'video/mp4',
+  ];
+
   if (format === 'mp4') {
     return [
-      'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
-      'video/mp4;codecs=avc1,mp4a.40.2',
-      'video/mp4;codecs=h264,aac',
-      'video/mp4;codecs=avc1',
-      'video/mp4',
+      ...h264HighToBaseline,
       'video/webm;codecs=vp9,opus',
       'video/webm;codecs=vp8,opus',
       'video/webm',
@@ -77,11 +106,7 @@ function getPreferredMimeTypes(format: RecordingFormat): string[] {
   }
   if (format === 'mkv') {
     return [
-      'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
-      'video/mp4;codecs=avc1,mp4a.40.2',
-      'video/mp4;codecs=h264,aac',
-      'video/mp4;codecs=avc1',
-      'video/mp4',
+      ...h264HighToBaseline,
       'video/x-matroska;codecs=vp9,opus',
       'video/x-matroska;codecs=vp8,opus',
       'video/x-matroska',
@@ -214,6 +239,20 @@ function createRecordingCapture(
   fps: number
 ): { stream: MediaStream; stop: () => void } {
   const { width, height } = getRecordingDimensions(resolution, aspectRatio);
+
+  // Zero-copy fast path: when the requested recording resolution matches the
+  // program canvas (e.g. 1280×720 or 720×1280), capture directly from it instead
+  // of allocating a second canvas and resampling every frame via rAF.
+  if (sourceCanvas.width === width && sourceCanvas.height === height) {
+    const stream = sourceCanvas.captureStream(fps);
+    return {
+      stream,
+      stop: () => {
+        stream.getVideoTracks().forEach((track) => track.stop());
+      },
+    };
+  }
+
   const captureCanvas = document.createElement('canvas');
   captureCanvas.width = width;
   captureCanvas.height = height;
@@ -226,23 +265,13 @@ function createRecordingCapture(
   copyFrame();
 
   const stream = captureCanvas.captureStream(fps);
-  let frameRequestId = 0;
-  let lastCopyAt = performance.now();
-  const copyIntervalMs = 1000 / Math.max(1, fps);
-  const drawNextFrame = () => {
-    const now = performance.now();
-    if (now - lastCopyAt >= copyIntervalMs - 1) {
-      copyFrame();
-      lastCopyAt = now;
-    }
-    frameRequestId = window.requestAnimationFrame(drawNextFrame);
-  };
-  frameRequestId = window.requestAnimationFrame(drawNextFrame);
+  const intervalMs = Math.max(16, Math.round(1000 / Math.max(1, fps)));
+  const timerId = window.setInterval(copyFrame, intervalMs);
 
   return {
     stream,
     stop: () => {
-      window.cancelAnimationFrame(frameRequestId);
+      window.clearInterval(timerId);
       stream.getVideoTracks().forEach((track) => track.stop());
     },
   };
@@ -349,7 +378,11 @@ export function useSermonRecorder({
   const [landscapeBytes, setLandscapeBytes] = useState(0);
   const [portraitBytes, setPortraitBytes] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [lastErrorInfo, setLastErrorInfo] = useState<RecordingErrorInfo | null>(null);
   const [lastSavedMessage, setLastSavedMessage] = useState<string | null>(null);
+  const [liveMetrics, setLiveMetrics] = useState<RecordingLiveMetrics | null>(null);
+  const [lastVerification, setLastVerification] = useState<MediaVerificationInfo | null>(null);
+  const [encoderNotice, setEncoderNotice] = useState<string | null>(null);
 
   const activeRecordersRef = useRef<ActiveTrackRecorder[]>([]);
   const timerRef = useRef<number | null>(null);
@@ -403,6 +436,108 @@ export function useSermonRecorder({
         entry.audioCleanup = null;
       }
       entry.stopCapture();
+
+      // Fast path: direct-to-disk FFmpeg recording already wrote the file on the server
+      // with constant tiny RAM (zero Blob accumulation in browser memory).
+      if (entry.directWs && entry.directReady) {
+        if (entry.directSendChain) {
+          await entry.directSendChain.catch(() => {});
+        }
+        try {
+          if (entry.directWs.readyState === WebSocket.OPEN) {
+            entry.directWs.send(JSON.stringify({ type: 'stop' }));
+          }
+        } catch {}
+        const result = entry.directResultPromise ? await entry.directResultPromise : null;
+        try {
+          entry.directWs.close();
+        } catch {}
+        entry.directWs = null;
+        entry.chunks = [];
+
+        if (result?.ok) {
+          const finalFormat = result.format ?? meta.format;
+          const ratioSlug = entry.aspectRatio === '9:16' ? '9x16' : '16x9';
+          const savedToLabel = result.relativePath || result.fileName || 'recordings/';
+          const suffix =
+            meta.mode === 'dual'
+              ? entry.aspectRatio === '9:16'
+                ? ' (9:16 Portrait)'
+                : ' (16:9 Landscape)'
+              : entry.aspectRatio === '9:16'
+              ? ' (9:16)'
+              : '';
+          const mimeType =
+            finalFormat === 'mp4'
+              ? 'video/mp4'
+              : finalFormat === 'mkv'
+              ? 'video/x-matroska'
+              : 'video/webm';
+          onRecordingComplete({
+            id: generateId(entry.aspectRatio === '9:16' ? 'rec-v' : 'rec-h'),
+            title: `${meta.title}${suffix}`,
+            speaker: meta.speaker || 'Guest Speaker',
+            createdAt: new Date().toISOString(),
+            durationSeconds: Math.max(1, meta.durationSeconds),
+            sizeBytes: result.sizeBytes ?? entry.bytes,
+            mimeType,
+            hasLiveBlob: false,
+            aspectRatio: entry.aspectRatio,
+            resolution: meta.resolution,
+            format: finalFormat,
+            fileName: result.fileName,
+            destination: 'server',
+            savedToLabel,
+          });
+          if (result.verification) {
+            setLastVerification(result.verification);
+          }
+          if (result.remuxWarning) {
+            setError(result.remuxWarning);
+          }
+          const verifyLabel = result.verification?.ok
+            ? ` · Verified ${result.verification.video.width}×${result.verification.video.height}`
+            : '';
+          const remuxLabel = result.remuxedRelativePath ? ` · Remuxed MP4 ready` : '';
+          savedFilesRef.current.push(
+            `${ratioSlug} ${finalFormat.toUpperCase()} → ${savedToLabel}${verifyLabel}${remuxLabel}`
+          );
+        } else {
+          if (result?.structuredError) {
+            setLastErrorInfo(result.structuredError);
+            setError(
+              `${result.structuredError.code}: ${result.structuredError.message} (${result.structuredError.recommendedAction})`
+            );
+          } else {
+            setError(result?.error || `Direct-to-disk recording failed for ${entry.aspectRatio}.`);
+          }
+        }
+
+        pendingStopsRef.current -= 1;
+        if (pendingStopsRef.current <= 0) {
+          clearTimer();
+          clearSafetyTimer();
+          activeRecordersRef.current = [];
+          sessionMetaRef.current = null;
+          setLiveMetrics(null);
+          if (savedFilesRef.current.length > 0) {
+            setLastSavedMessage(`Saved: ${savedFilesRef.current.join(' · ')}`);
+          }
+          setStatus('idle');
+          setElapsedSeconds(0);
+          setRecordedBytes(0);
+          setLandscapeBytes(0);
+          setPortraitBytes(0);
+        }
+        return;
+      }
+
+      if (entry.directWs) {
+        try {
+          entry.directWs.close();
+        } catch {}
+        entry.directWs = null;
+      }
 
       const rawBlob = new Blob(entry.chunks, { type: entry.mimeType });
       // Release raw chunk array immediately to halve peak RAM during conversion/save on low-spec PCs
@@ -520,11 +655,14 @@ export function useSermonRecorder({
         setPortraitBytes(0);
       }
     },
-    [clearSafetyTimer, clearTimer, onRecordingComplete]
+    [clearSafetyTimer, clearTimer, onRecordingComplete, recordingConfig]
   );
 
   const startRecording = useCallback(() => {
     setError(null);
+    setLastErrorInfo(null);
+    setEncoderNotice(null);
+    setLiveMetrics(null);
     setLastSavedMessage(null);
     savedFilesRef.current = [];
 
@@ -629,12 +767,180 @@ export function useSermonRecorder({
             bytes: 0,
             audioCleanup,
             finalized: false,
+            directWs: null,
+            directReady: false,
+            directSendChain: Promise.resolve(),
+            directResultPromise: null,
           };
+
+          // OBS-style direct-to-disk streaming over WebSocket for Server Folder recordings
+          // keeps JS RAM constant (~5-15 MB) even for multi-hour Full HD sermons.
+          if (meta.destination === 'server' && typeof WebSocket !== 'undefined') {
+            try {
+              const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+              const ws = new WebSocket(`${protocol}//${window.location.host}/ws/record`);
+              const stamp = buildTimestampStamp();
+              const ratioSlug = aspectRatio === '9:16' ? '9x16' : '16x9';
+              const basePrefix = sanitizeFileBase(meta.filePrefix || meta.title);
+              const fileName = `${basePrefix}_${ratioSlug}_${stamp}.${meta.format}`;
+              entry.directWs = ws;
+              entry.directResultPromise = new Promise((resolve) => {
+                let settled = false;
+                const finish = (payload: {
+                  ok: boolean;
+                  fileName?: string;
+                  relativePath?: string;
+                  sizeBytes?: number;
+                  format?: RecordingFormat;
+                  encoder?: string;
+                  error?: string;
+                  verification?: MediaVerificationInfo;
+                  remuxedRelativePath?: string;
+                  remuxWarning?: string;
+                  structuredError?: RecordingErrorInfo;
+                }) => {
+                  if (settled) return;
+                  settled = true;
+                  resolve(payload);
+                };
+                ws.onopen = () => {
+                  ws.send(
+                    JSON.stringify({
+                      type: 'start',
+                      filename: fileName,
+                      subfolder: meta.serverSubfolder,
+                      format: meta.format,
+                      aspectRatio,
+                      preset: recordingConfig.presetMode,
+                      encoder: recordingConfig.encoder,
+                      rateControl: recordingConfig.rateControl,
+                      bitrate: recordingConfig.bitrateKbps,
+                      quality: recordingConfig.qualityLevel,
+                      targetUsage: recordingConfig.targetUsage,
+                      profile: recordingConfig.profile,
+                      keyframeSeconds: recordingConfig.keyframeIntervalSeconds,
+                      latency: recordingConfig.latency,
+                      bFrames: recordingConfig.bFrames,
+                      audioBitrate: recordingConfig.audioBitrateKbps,
+                      resolution: recordingConfig.resolution,
+                      fps: recordingConfig.fps,
+                    })
+                  );
+                };
+                ws.onmessage = (msgEvent) => {
+                  if (typeof msgEvent.data !== 'string') return;
+                  try {
+                    const msg = JSON.parse(msgEvent.data) as {
+                      type?: string;
+                      ok?: boolean;
+                      fileName?: string;
+                      relativePath?: string;
+                      sizeBytes?: number;
+                      format?: RecordingFormat;
+                      encoder?: string;
+                      error?: string;
+                      fallbackNotice?: string;
+                      verification?: MediaVerificationInfo;
+                      remuxedRelativePath?: string;
+                      remuxWarning?: string;
+                      structuredError?: RecordingErrorInfo;
+                      encodedFrames?: number;
+                      fps?: number;
+                      bitrateKbps?: number;
+                      droppedFrames?: number;
+                      dupFrames?: number;
+                      fileSizeBytes?: number;
+                      writeSpeedBps?: number;
+                      elapsedSeconds?: number;
+                      encodingLag?: boolean;
+                    };
+                    if (msg.type === 'started') {
+                      entry.directReady = true;
+                      if (msg.fallbackNotice) setEncoderNotice(msg.fallbackNotice);
+                      // Flush any early chunks queued before the socket confirmed start, strictly in order
+                      if (entry.chunks.length > 0 && ws.readyState === WebSocket.OPEN) {
+                        const early = entry.chunks.splice(0, entry.chunks.length);
+                        for (const blob of early) {
+                          entry.directSendChain = (entry.directSendChain ?? Promise.resolve()).then(
+                            async () => {
+                              try {
+                                const buf = await blob.arrayBuffer();
+                                if (entry.directWs === ws && ws.readyState === WebSocket.OPEN) {
+                                  ws.send(buf);
+                                }
+                              } catch {}
+                            }
+                          );
+                        }
+                      }
+                    } else if (msg.type === 'progress') {
+                      setLiveMetrics({
+                        encodedFrames: Number(msg.encodedFrames) || 0,
+                        fps: Number(msg.fps) || 0,
+                        bitrateKbps: Number(msg.bitrateKbps) || 0,
+                        droppedFrames: Number(msg.droppedFrames) || 0,
+                        dupFrames: Number(msg.dupFrames) || 0,
+                        fileSizeBytes: Number(msg.fileSizeBytes) || 0,
+                        writeSpeedBps: Number(msg.writeSpeedBps) || 0,
+                        elapsedSeconds: Number(msg.elapsedSeconds) || 0,
+                        encodingLag: Boolean(msg.encodingLag),
+                        encoderName: entry.aspectRatio,
+                      });
+                    } else if (msg.type === 'stopped') {
+                      finish({
+                        ok: Boolean(msg.ok),
+                        fileName: msg.fileName,
+                        relativePath: msg.relativePath,
+                        sizeBytes: msg.sizeBytes,
+                        format: msg.format,
+                        encoder: msg.encoder,
+                        error: msg.error,
+                        verification: msg.verification,
+                        remuxedRelativePath: msg.remuxedRelativePath,
+                        remuxWarning: msg.remuxWarning,
+                        structuredError: msg.structuredError,
+                      });
+                    } else if (msg.type === 'error' && !entry.directReady) {
+                      entry.directWs = null;
+                      if (msg.structuredError) setLastErrorInfo(msg.structuredError);
+                      finish({ ok: false, error: msg.error, structuredError: msg.structuredError });
+                    }
+                  } catch {}
+                };
+                ws.onerror = () => {
+                  if (!entry.directReady) {
+                    entry.directWs = null;
+                    finish({ ok: false, error: 'Direct-to-disk socket unavailable.' });
+                  }
+                };
+                ws.onclose = () => {
+                  finish({ ok: false, error: 'Direct-to-disk connection closed before save completed.' });
+                };
+              });
+            } catch {
+              entry.directWs = null;
+            }
+          }
 
           recorder.ondataavailable = (ev) => {
             if (ev.data && ev.data.size > 0) {
-              entry.chunks.push(ev.data);
               entry.bytes += ev.data.size;
+              if (entry.directWs && entry.directReady && entry.directWs.readyState === WebSocket.OPEN) {
+                const ws = entry.directWs;
+                const chunk = ev.data;
+                entry.directSendChain = (entry.directSendChain ?? Promise.resolve()).then(
+                  async () => {
+                    try {
+                      const buf = await chunk.arrayBuffer();
+                      if (entry.directWs === ws && ws.readyState === WebSocket.OPEN) {
+                        ws.send(buf);
+                      }
+                    } catch {}
+                  }
+                );
+              } else {
+                entry.chunks.push(ev.data);
+              }
               recalcBytes();
             }
           };
@@ -760,6 +1066,11 @@ export function useSermonRecorder({
         try {
           if (entry.recorder.state !== 'inactive') entry.recorder.stop();
         } catch {}
+        try {
+          entry.directWs?.close();
+        } catch {}
+        entry.chunks = [];
+        entry.stopCapture();
         entry.audioCleanup?.();
       });
     };
@@ -772,8 +1083,15 @@ export function useSermonRecorder({
     landscapeBytes,
     portraitBytes,
     error,
+    lastErrorInfo,
     lastSavedMessage,
-    clearError: () => setError(null),
+    liveMetrics,
+    lastVerification,
+    encoderNotice,
+    clearError: () => {
+      setError(null);
+      setLastErrorInfo(null);
+    },
     startRecording,
     pauseRecording,
     resumeRecording,
