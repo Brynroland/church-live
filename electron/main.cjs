@@ -57,20 +57,29 @@ function getIconPath() {
   const candidates = [
     path.join(__dirname, '..', 'build', 'icon.ico'),
     path.join(__dirname, '..', 'build', 'icon.png'),
+    path.join(__dirname, '..', 'public', 'icon.png'),
     path.join(process.resourcesPath || '', 'icon.ico'),
   ];
   return candidates.find((p) => p && fs.existsSync(p));
 }
 
-function resolveFfmpegPath() {
-  const exeName = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
+function resolveBinaryPath(baseName) {
+  const exeName = process.platform === 'win32' ? `${baseName}.exe` : baseName;
   const candidates = [
     path.join(process.resourcesPath || '', 'bin', exeName),
     path.join(__dirname, '..', 'bin', exeName),
     path.join(path.dirname(app.getPath('exe')), 'bin', exeName),
   ];
   const bundled = candidates.find((p) => p && fs.existsSync(p));
-  return bundled || 'ffmpeg';
+  return bundled || baseName;
+}
+
+function resolveFfmpegPath() {
+  return resolveBinaryPath('ffmpeg');
+}
+
+function resolveFfprobePath() {
+  return resolveBinaryPath('ffprobe');
 }
 
 function parseSimpleEnvFile(filePath) {
@@ -167,6 +176,7 @@ async function startEmbeddedServer() {
   const serverBundlePath = path.join(__dirname, '..', 'dist-electron', 'server.cjs');
   const distDir = path.join(__dirname, '..', 'dist');
   const ffmpegPath = resolveFfmpegPath();
+  const ffprobePath = resolveFfprobePath();
   const userEnv = loadUserEnvOverrides();
 
   if (!fs.existsSync(serverBundlePath)) {
@@ -185,6 +195,7 @@ async function startEmbeddedServer() {
     APP_DIST_DIR: distDir,
     RECORDINGS_DIR: recordingsDir,
     FFMPEG_PATH: ffmpegPath,
+    FFPROBE_PATH: ffprobePath,
   };
 
   serverProcess = spawn(process.execPath, [serverBundlePath], {
@@ -528,6 +539,7 @@ function registerIpcHandlers() {
     recordingsDir,
     localOrigin,
     ffmpegPath: resolveFfmpegPath(),
+    ffprobePath: resolveFfprobePath(),
   }));
 
   ipcMain.handle('desktop:tiktok-credentials:get', (event) => {

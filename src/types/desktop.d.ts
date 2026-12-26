@@ -13,6 +13,7 @@ declare global {
         recordingsDir: string;
         localOrigin: string;
         ffmpegPath: string;
+        ffprobePath?: string;
       }>;
       getTikTokStreamCredentials: () => Promise<{ rtmpUrl: string; streamKey: string }>;
       saveTikTokStreamCredentials: (credentials: {

@@ -12,6 +12,7 @@ $archiveUrl = 'https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials
 $expectedSha256 = 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd'
 $sourceFiles = @(
   'ffmpeg.exe',
+  'ffprobe.exe',
   'FFMPEG-LICENSE.txt',
   'FFMPEG-README.txt',
   'FFMPEG-BUILD-INFO.txt'
@@ -52,12 +53,14 @@ try {
   Expand-Archive -LiteralPath $archivePath -DestinationPath $extractDir
   $ffmpeg = Get-ChildItem -LiteralPath $extractDir -Recurse -File -Filter 'ffmpeg.exe' |
     Select-Object -First 1
+  $ffprobe = Get-ChildItem -LiteralPath $extractDir -Recurse -File -Filter 'ffprobe.exe' |
+    Select-Object -First 1
   $license = Get-ChildItem -LiteralPath $extractDir -Recurse -File -Filter 'LICENSE*' |
     Select-Object -First 1
   $readme = Get-ChildItem -LiteralPath $extractDir -Recurse -File -Filter 'README*' |
     Select-Object -First 1
-  if (-not $ffmpeg -or -not $license -or -not $readme) {
-    throw 'The verified FFmpeg archive is missing its executable or license materials.'
+  if (-not $ffmpeg -or -not $ffprobe -or -not $license -or -not $readme) {
+    throw 'The verified FFmpeg archive is missing its executables (ffmpeg.exe / ffprobe.exe) or license materials.'
   }
 
   $versionOutput = (& $ffmpeg.FullName -hide_banner -version 2>&1 | Out-String)
@@ -74,6 +77,7 @@ try {
   }
 
   Copy-Item -LiteralPath $ffmpeg.FullName -Destination (Join-Path $bin 'ffmpeg.exe')
+  Copy-Item -LiteralPath $ffprobe.FullName -Destination (Join-Path $bin 'ffprobe.exe')
   Copy-Item -LiteralPath $license.FullName -Destination (Join-Path $bin 'FFMPEG-LICENSE.txt')
   Copy-Item -LiteralPath $readme.FullName -Destination (Join-Path $bin 'FFMPEG-README.txt')
   @"

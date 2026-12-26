@@ -491,6 +491,16 @@ export function RecordingDock({
                   <option key={sub} value={sub} />
                 ))}
               </datalist>
+              {typeof window !== 'undefined' && window.bryneticDesktop?.isDesktop && (
+                <button
+                  type="button"
+                  onClick={() => void window.bryneticDesktop?.openRecordingsFolder()}
+                  className="h-7 px-2.5 rounded bg-white/[0.08] hover:bg-white/[0.14] text-slate-200 text-[10.5px] font-medium inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                >
+                  <FolderOpen className="w-3 h-3" />
+                  <span>Open</span>
+                </button>
+              )}
             </div>
             <div className="text-[10px] font-mono text-slate-500 truncate" title={`${serverInfo.rootDir}/${serverSubfolder}`}>
               Path: recordings/{serverSubfolder ? `${serverSubfolder}/` : ''}

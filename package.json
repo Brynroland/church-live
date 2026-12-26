@@ -10,10 +10,13 @@
     "dev": "tsx server.ts",
     "build": "vite build",
     "build:server": "node electron/build-server.mjs",
+    "desktop:build": "npm run build && npm run build:server",
     "build:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\build-windows.ps1 -Target all",
     "build:win:installer": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\build-windows.ps1 -Target installer",
     "build:win:portable": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\build-windows.ps1 -Target portable",
-    "desktop:preview": "npm run build && npm run build:server && electron .",
+    "build:linux": "npm run desktop:build && electron-builder --linux",
+    "build:mac": "npm run desktop:build && electron-builder --mac",
+    "desktop:preview": "npm run desktop:build && electron .",
     "start": "node server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist dist-electron release server.js",
@@ -43,6 +46,7 @@
         "to": "bin",
         "filter": [
           "ffmpeg.exe",
+          "ffprobe.exe",
           "*.dll",
           "FFMPEG-LICENSE.txt",
           "FFMPEG-README.txt",
@@ -83,6 +87,24 @@
     },
     "portable": {
       "artifactName": "${productName}-Portable-${version}-${arch}.${ext}"
+    },
+    "mac": {
+      "category": "public.app-category.video",
+      "icon": "build/icon.png",
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "artifactName": "${productName}-${version}-${arch}.${ext}"
+    },
+    "linux": {
+      "category": "AudioVideo",
+      "icon": "build/icon.png",
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "artifactName": "${productName}-${version}-${arch}.${ext}"
     }
   },
   "dependencies": {

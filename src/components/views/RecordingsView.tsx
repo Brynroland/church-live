@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Download,
   Film,
+  FolderOpen,
   HardDrive,
   Loader2,
   RefreshCw,
@@ -417,6 +418,16 @@ export function RecordingsView({
         </div>
 
         <div className="flex items-center gap-2">
+          {typeof window !== 'undefined' && window.bryneticDesktop?.isDesktop && (
+            <button
+              type="button"
+              onClick={() => void window.bryneticDesktop?.openRecordingsFolder()}
+              className="h-9 px-3 rounded-md bg-white/[0.07] hover:bg-white/[0.12] text-slate-200 text-[12px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+              <span>Open Folder</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void refreshServerLibrary()}
